@@ -110,7 +110,11 @@ export class ReplayScene {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setSize(w, h);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.shadowMap.enabled = true;
+    const gl = this.renderer.getContext();
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    const glRenderer = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) ?? '') : '';
+    const isSoftwareGL = /swiftshader|llvmpipe|softpipe|mesa offscreen/i.test(glRenderer);
+    this.renderer.shadowMap.enabled = !isSoftwareGL;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
@@ -122,7 +126,7 @@ export class ReplayScene {
 
     this.sunLight = new THREE.DirectionalLight(0xfff1d6, 1.45);
     this.sunLight.position.set(-60, 110, 65);
-    this.sunLight.castShadow = true;
+    this.sunLight.castShadow = !isSoftwareGL;
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.left = -105;
     this.sunLight.shadow.camera.right = 105;
@@ -353,6 +357,9 @@ export class ReplayScene {
 
   /** Pushes an interpolated frame state into the 3D WebGL scene. */
   syncState(state: InterpolatedState, dt = 0.016) {
+    const prevStateT = this.lastState?.t ?? state.t;
+    const animDt =
+      dt > 0 ? dt : state.t > prevStateT && state.t - prevStateT <= 0.6 ? state.t - prevStateT : 0;
     this.lastState = state;
     const strings = this.manifest?.stringTable ?? [];
     const hasVisionMask = Boolean(this.manifest?.hasVisionMask);
@@ -398,7 +405,7 @@ export class ReplayScene {
 
       if (rec.custom) {
         AssetManager.setActivity(rec.custom, e.act ?? 0);
-        if (rec.custom.mixer && dt > 0) rec.custom.mixer.update(dt);
+        if (rec.custom.mixer && animDt > 0) rec.custom.mixer.update(animDt);
       } else if (rec.procedural) {
         rec.procedural.selectionRing.visible = e.id === this.selectedEntityId;
         if (rec.procedural.bkbDome) {
@@ -406,7 +413,7 @@ export class ReplayScene {
         }
         if (rec.procedural.stunHalo) {
           rec.procedural.stunHalo.visible = Boolean((e.st ?? 0) & 1) && !isDead;
-          rec.procedural.stunHalo.rotation.z += dt * 4;
+          rec.procedural.stunHalo.rotation.z += animDt * 4;
         }
         if (rec.procedural.visionRing) {
           rec.procedural.visionRing.visible = this.layers.visionRings && visibleInFog;

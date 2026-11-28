@@ -52,11 +52,25 @@ func TestDecodeUnitStateFlags(t *testing.T) {
 }
 
 func TestHandleToEntityIndex(t *testing.T) {
-	if got := HandleToEntityIndex(0xFFFFFFFF); got != -1 {
-		t.Fatalf("expected -1 for invalid handle, got %d", got)
+	for _, invalid := range []uint64{0, 0x3FFF, 0x1FFFFF, 0xFFFFFF, 0xFFFFFFFF} {
+		if got := HandleToEntityIndex(invalid); got != -1 {
+			t.Fatalf("expected -1 for invalid handle %#x, got %d", invalid, got)
+		}
 	}
 	if got := HandleToEntityIndex(0x00420000 | 315); got != 315 {
 		t.Fatalf("expected 315, got %d", got)
+	}
+	if got := HandleToEntityIndex(0x770592); got != 0x592 {
+		t.Fatalf("expected %d, got %d", 0x592, got)
+	}
+}
+
+func TestNormHeroKey(t *testing.T) {
+	if got := normHeroKey("npc_dota_hero_spirit_breaker"); got != "spiritbreaker" {
+		t.Fatalf("expected spiritbreaker, got %q", got)
+	}
+	if got := normHeroKey("CDOTA_Unit_Hero_SpiritBreaker"); got == "" {
+		t.Fatal("unexpected empty normHeroKey")
 	}
 }
 

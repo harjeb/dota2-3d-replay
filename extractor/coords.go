@@ -227,7 +227,7 @@ func DecodeUnitStateFlags(state64 uint64, isFlying bool) uint32 {
 
 // HandleToEntityIndex converts a Source 2 entity handle to its entity index (low 14 bits).
 func HandleToEntityIndex(handle uint64) int32 {
-	if handle == 0 || handle == 0xFFFFFFFF || handle == 0x3FFF || handle == 0x1FFFFF {
+	if handle == 0 || handle == 0xFFFFFFFF || handle == 0xFFFFFF || handle == 0x3FFF || handle == 0x1FFFFF {
 		return -1
 	}
 	idx := int32(handle & 0x3FFF)
@@ -243,8 +243,9 @@ func ClassifyEntity(e *manta.Entity) (kind string, name string, ok bool) {
 	switch {
 	case strings.HasPrefix(cls, "CDOTA_Unit_Hero_"):
 		heroSuffix := strings.ToLower(strings.TrimPrefix(cls, "CDOTA_Unit_Hero_"))
-		// Check if illusion via m_hReplicatingOtherHeroModel
-		if rep, okRep := ReadUint64(e, "m_hReplicatingOtherHeroModel"); okRep && rep != 0 && rep != 0xFFFFFFFF && rep != 0x1FFFFF && rep != 0x3FFF {
+		// Check if illusion via m_hReplicatingOtherHeroModel (valid entity handle points to source hero;
+		// real heroes carry invalid CHandle 0xFFFFFF / 0xFFFFFFFF / 0x3FFF).
+		if rep, okRep := ReadUint64(e, "m_hReplicatingOtherHeroModel"); okRep && HandleToEntityIndex(rep) > 0 {
 			return "I", "npc_dota_hero_" + heroSuffix, true
 		}
 		return "H", "npc_dota_hero_" + heroSuffix, true
@@ -301,7 +302,7 @@ func ClassifyEntity(e *manta.Entity) (kind string, name string, ok bool) {
 }
 
 func resolveUnitName(e *manta.Entity, fallback string) string {
-	for _, k := range []string{"m_pEntity.m_nameStringableIndex", "m_iszUnitName"} {
+	for _, k := range []string{"m_pEntity.m_nameStringTableIndex", "m_pEntity.m_nameStringableIndex", "m_iszUnitName"} {
 		if s, ok := e.GetString(k); ok && s != "" {
 			return s
 		}

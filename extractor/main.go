@@ -62,6 +62,7 @@ type extractorState struct {
 	matchIDOverride  uint64
 
 	tickInterval  float64
+	serverTick    uint32
 	mapName       string
 	matchID       uint64
 	gameMode      int32
@@ -156,28 +157,50 @@ func newExtractorState(p *manta.Parser, outDir string, sampleHz, chunkSec int, m
 }
 
 func (st *extractorState) currentRawTime() float64 {
+	var pausedTicks int32
 	if st.gamerules != nil {
-		if gt, ok := ReadFloat64(st.gamerules, "dota_gamerules_data.m_fGameTime", "m_fGameTime"); ok && gt > 0 {
+		if gt, ok := ReadFloat64(st.gamerules, "m_pGameRules.m_fGameTime", "dota_gamerules_data.m_fGameTime", "m_fGameTime"); ok && gt > 0 {
 			st.gameTime = gt
 		}
-		if gs, ok := ReadFloat64(st.gamerules, "dota_gamerules_data.m_flGameStartTime", "m_flGameStartTime"); ok && gs > 0 {
+		if gs, ok := ReadFloat64(st.gamerules, "m_pGameRules.m_flGameStartTime", "dota_gamerules_data.m_flGameStartTime", "m_flGameStartTime"); ok && gs > 0 {
 			st.gameStartTime = gs
 			st.hasGameStart = true
 		}
-		if paused, ok := st.gamerules.GetBool("dota_gamerules_data.m_bGamePaused"); ok {
+		if paused, ok := st.gamerules.GetBool("m_pGameRules.m_bGamePaused"); ok {
+			st.isPaused = paused
+		} else if paused, ok := st.gamerules.GetBool("dota_gamerules_data.m_bGamePaused"); ok {
 			st.isPaused = paused
 		}
-		if tod, ok := ReadFloat64(st.gamerules, "dota_gamerules_data.m_flNetTimeOfDay"); ok {
-			st.timeOfDay = tod
+		if pt, ok := ReadInt32(st.gamerules, "m_pGameRules.m_nTotalPausedTicks", "dota_gamerules_data.m_nTotalPausedTicks"); ok && pt > 0 {
+			pausedTicks = pt
 		}
-		nsNight, _ := st.gamerules.GetBool("dota_gamerules_data.m_bIsNightstalkerNight")
-		tmpNight, _ := st.gamerules.GetBool("dota_gamerules_data.m_bIsTemporaryNight")
+		if tod, ok := ReadFloat64(st.gamerules, "m_pGameRules.m_flNetTimeOfDay", "dota_gamerules_data.m_flNetTimeOfDay"); ok && tod > 0 {
+			st.timeOfDay = tod
+		} else if todInt, ok := ReadInt32(st.gamerules, "m_pGameRules.m_iNetTimeOfDay", "dota_gamerules_data.m_iNetTimeOfDay"); ok && todInt >= 0 {
+			st.timeOfDay = float64(todInt) / 65535.0
+		}
+		nsNight, okNS := st.gamerules.GetBool("m_pGameRules.m_bIsNightstalkerNight")
+		if !okNS {
+			nsNight, _ = st.gamerules.GetBool("dota_gamerules_data.m_bIsNightstalkerNight")
+		}
+		tmpNight, okTN := st.gamerules.GetBool("m_pGameRules.m_bIsTemporaryNight")
+		if !okTN {
+			tmpNight, _ = st.gamerules.GetBool("dota_gamerules_data.m_bIsTemporaryNight")
+		}
 		st.isNightForced = nsNight || tmpNight
 	}
 	if st.gameTime > 0 {
 		return st.gameTime
 	}
-	return float64(st.parser.Tick) * st.tickInterval
+	baseTick := st.serverTick
+	if baseTick == 0 {
+		baseTick = st.parser.Tick
+	}
+	effTick := int64(baseTick) - int64(pausedTicks)
+	if effTick < 0 {
+		effTick = 0
+	}
+	return float64(effTick) * st.tickInterval
 }
 
 func (st *extractorState) isDaytime() bool {
@@ -189,7 +212,7 @@ func (st *extractorState) isDaytime() bool {
 		return st.timeOfDay >= 0.25 && st.timeOfDay < 0.75
 	}
 	// Fallback from horn-relative 5-minute cycle
-	t := st.gameTime - st.gameStartTime
+	t := st.currentRawTime() - st.gameStartTime
 	if t < 0 {
 		return true
 	}
@@ -236,13 +259,15 @@ func (st *extractorState) lookupCombatName(idx uint32) string {
 }
 
 func (st *extractorState) lookupEntityName(e *manta.Entity) string {
-	if idx, ok := ReadInt32(e, "m_pEntity.m_nameStringableIndex"); ok && idx >= 0 {
+	if idx, ok := ReadInt32(e, "m_pEntity.m_nameStringTableIndex", "m_pEntity.m_nameStringableIndex"); ok && idx >= 0 {
 		if s, okStr := st.parser.LookupStringByIndex("EntityNames", idx); okStr && s != "" {
 			return s
 		}
 	}
-	if s, ok := e.GetString("m_pEntity.m_nameStringableIndex"); ok && s != "" {
-		return s
+	for _, k := range []string{"m_pEntity.m_nameStringTableIndex", "m_pEntity.m_nameStringableIndex"} {
+		if s, ok := e.GetString(k); ok && s != "" {
+			return s
+		}
 	}
 	return ""
 }
@@ -274,6 +299,7 @@ func (st *extractorState) registerCallbacks() {
 		for _, pi := range gi.GetPlayerInfo() {
 			if pi.GetHeroName() != "" && pi.GetPlayerName() != "" {
 				st.playerNamesByHero[strings.ToLower(pi.GetHeroName())] = pi.GetPlayerName()
+				st.playerNamesByHero[normHeroKey(pi.GetHeroName())] = pi.GetPlayerName()
 			}
 		}
 		return nil
@@ -348,17 +374,28 @@ func (st *extractorState) registerCallbacks() {
 			if _, exists := st.heroes[idx]; !exists {
 				team, _ := ReadInt32(e, "m_iTeamNum")
 				pid, _ := ReadInt32(e, "m_iPlayerID", "m_nPlayerOwnerID")
-				heroKey := strings.TrimPrefix(name, "npc_dota_hero_")
+				heroNpc := name
+				if resolved := st.lookupEntityName(e); strings.HasPrefix(resolved, "npc_dota_hero_") {
+					heroNpc = resolved
+				}
+				heroKey := strings.TrimPrefix(heroNpc, "npc_dota_hero_")
+				slot := st.resolveHeroSlot(idx, pid, team)
+				if slot < 0 {
+					slot = pid
+				}
 				st.heroes[idx] = HeroDescriptor{
 					EntityID:   idx,
 					Key:        heroKey,
-					NpcName:    name,
+					NpcName:    heroNpc,
 					PlayerID:   pid,
-					PlayerSlot: pid,
+					PlayerSlot: slot,
 					Team:       team,
 				}
 				if pid >= 0 {
 					st.playerTeamBySlot[pid] = team
+				}
+				if slot >= 0 {
+					st.playerTeamBySlot[slot] = team
 				}
 			}
 		}
@@ -448,7 +485,7 @@ func (st *extractorState) registerCallbacks() {
 					}
 				}
 				if _, hName, ok := ClassifyEntity(srcEnt); ok && isAttack {
-					st.lastAttackAt[hName] = rawT
+					st.lastAttackAt[normHeroKey(hName)] = rawT
 				}
 			}
 		}
@@ -612,7 +649,7 @@ func (st *extractorState) registerCallbacks() {
 
 		case dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_ABILITY:
 			if m.GetIsAttackerHero() && !m.GetIsAttackerIllusion() {
-				st.lastCastAt[attacker] = rawT
+				st.lastCastAt[normHeroKey(attacker)] = rawT
 				st.allEvents = append(st.allEvents, SpatialEvent{
 					T: rawT, Type: "ability",
 					ActorIdx: st.strings.Intern(attacker), TargetIdx: st.strings.Intern(target), AbilityIdx: st.strings.Intern(inflictor),
@@ -622,7 +659,7 @@ func (st *extractorState) registerCallbacks() {
 
 		case dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_ITEM:
 			if m.GetIsAttackerHero() && !m.GetIsAttackerIllusion() {
-				st.lastCastAt[attacker] = rawT
+				st.lastCastAt[normHeroKey(attacker)] = rawT
 				evType := "item"
 				if inflictor == "item_smoke_of_deceit" {
 					evType = "smoke"
@@ -692,6 +729,9 @@ func (st *extractorState) registerCallbacks() {
 
 	// Per-tick sampler
 	p.Callbacks.OnCNETMsg_Tick(func(m *dota.CNETMsg_Tick) error {
+		if nt := m.GetTick(); nt > 0 {
+			st.serverTick = nt
+		}
 		tick := p.Tick
 		if st.lastSampleTick != 0 && tick < st.lastSampleTick+st.sampleStepTick {
 			return nil
@@ -710,13 +750,19 @@ func (st *extractorState) registerCallbacks() {
 	})
 }
 
+func normHeroKey(name string) string {
+	s := strings.ToLower(name)
+	s = strings.TrimPrefix(s, "npc_dota_hero_")
+	return strings.ReplaceAll(s, "_", "")
+}
+
 func (st *extractorState) findHeroPosByNpc(npc string) (float64, float64, float64, bool) {
 	if npc == "" {
 		return 0, 0, 0, false
 	}
-	want := strings.ReplaceAll(strings.TrimPrefix(strings.ToLower(npc), "npc_dota_hero_"), "_", "")
+	want := normHeroKey(npc)
 	for _, h := range st.heroes {
-		if strings.ReplaceAll(h.Key, "_", "") == want {
+		if normHeroKey(h.Key) == want {
 			if e, ok := st.spatial[h.EntityID]; ok {
 				return ReadWorldPos(e)
 			}
@@ -725,11 +771,55 @@ func (st *extractorState) findHeroPosByNpc(npc string) (float64, float64, float6
 	return 0, 0, 0, false
 }
 
-func (st *extractorState) readHeroTelemetry(pid int32, team int32) (nw, lh, dn, kl, dt, as int32) {
-	if pid < 0 || pid > 9 {
+// resolveHeroSlot maps a hero entity / playerID to its 0..9 PlayerResource slot
+// (handles both legacy 0..9 player IDs and modern Source 2 even IDs 0,2,4..18).
+func (st *extractorState) resolveHeroSlot(entID, pid, team int32) int32 {
+	if st.playerResource != nil && entID > 0 {
+		for slot := int32(0); slot < 10; slot++ {
+			sk := fmt.Sprintf("%04d", slot)
+			if h, ok := ReadUint64(st.playerResource, "m_vecPlayerTeamData."+sk+".m_hSelectedHero"); ok {
+				if HandleToEntityIndex(h) == entID {
+					return slot
+				}
+			}
+		}
+	}
+	var dataEnt *manta.Entity
+	if team == 2 {
+		dataEnt = st.dataRadiant
+	} else if team == 3 {
+		dataEnt = st.dataDire
+	}
+	if dataEnt != nil && pid >= 0 {
+		for ts := int32(0); ts < 5; ts++ {
+			tk := fmt.Sprintf("%04d", ts)
+			if p, ok := ReadInt32(dataEnt, "m_vecDataTeam."+tk+".m_nPlayerID"); ok && p == pid {
+				if team == 3 {
+					return 5 + ts
+				}
+				return ts
+			}
+		}
+	}
+	if team == 3 && pid >= 10 && pid <= 18 && pid%2 == 0 {
+		return pid / 2
+	}
+	if pid >= 0 && pid <= 9 {
+		return pid
+	}
+	return -1
+}
+
+func (st *extractorState) readHeroTelemetry(entID, pid, team int32) (nw, lh, dn, kl, dt, as int32) {
+	slot := st.resolveHeroSlot(entID, pid, team)
+	if slot < 0 || slot > 9 {
 		return
 	}
-	slotKey := fmt.Sprintf("%04d", pid)
+	if h, ok := st.heroes[entID]; ok && h.PlayerSlot != slot {
+		h.PlayerSlot = slot
+		st.heroes[entID] = h
+	}
+	slotKey := fmt.Sprintf("%04d", slot)
 	if st.playerResource != nil {
 		kl, _ = ReadInt32(st.playerResource, "m_vecPlayerTeamData."+slotKey+".m_iKills")
 		dt, _ = ReadInt32(st.playerResource, "m_vecPlayerTeamData."+slotKey+".m_iDeaths")
@@ -738,9 +828,9 @@ func (st *extractorState) readHeroTelemetry(pid int32, team int32) (nw, lh, dn, 
 		dn, _ = ReadInt32(st.playerResource, "m_vecPlayerTeamData."+slotKey+".m_iDenyCount")
 	}
 	// Team-local slot 0..4 for DataRadiant / DataDire
-	teamSlot := pid
-	if team == 3 && pid >= 5 {
-		teamSlot = pid - 5
+	teamSlot := slot
+	if team == 3 && slot >= 5 {
+		teamSlot = slot - 5
 	}
 	if teamSlot >= 0 && teamSlot < 5 {
 		tKey := fmt.Sprintf("%04d", teamSlot)
@@ -804,8 +894,7 @@ func (st *extractorState) readHeroItems(e *manta.Entity) []int32 {
 func (st *extractorState) readHeroAbilities(e *manta.Entity, rawT float64) []AbilitySnap {
 	out := make([]AbilitySnap, 0, 6)
 	for slot := 0; slot < 8; slot++ {
-		key := fmt.Sprintf("m_hAbilities.%04d", slot)
-		h, ok := ReadUint64(e, key)
+		h, ok := ReadUint64(e, fmt.Sprintf("m_vecAbilities.%04d", slot), fmt.Sprintf("m_hAbilities.%04d", slot))
 		if !ok {
 			continue
 		}
@@ -893,9 +982,10 @@ func (st *extractorState) sampleFrame(rawT float64) {
 				}
 			}
 			if kind == "H" {
-				if ct, okC := st.lastCastAt[name]; okC && rawT-ct >= 0 && rawT-ct < 0.45 {
+				nk := normHeroKey(name)
+				if ct, okC := st.lastCastAt[nk]; okC && rawT-ct >= 0 && rawT-ct < 0.45 {
 					act = ActivityCast
-				} else if at, okA := st.lastAttackAt[name]; okA && rawT-at >= 0 && rawT-at < 0.35 {
+				} else if at, okA := st.lastAttackAt[nk]; okA && rawT-at >= 0 && rawT-at < 0.35 {
 					act = ActivityAttack
 				}
 			}
@@ -904,7 +994,11 @@ func (st *extractorState) sampleFrame(rawT float64) {
 		st.updateBounds(x, y, z)
 
 		entName := name
-		if kind == "B" || kind == "N" || kind == "C" || kind == "S" {
+		if kind == "H" || kind == "I" {
+			if resolved := st.lookupEntityName(e); strings.HasPrefix(resolved, "npc_dota_hero_") {
+				entName = resolved
+			}
+		} else if kind == "B" || kind == "N" || kind == "C" || kind == "S" {
 			if resolved := st.lookupEntityName(e); resolved != "" {
 				entName = resolved
 			}
@@ -932,7 +1026,7 @@ func (st *extractorState) sampleFrame(rawT float64) {
 
 		if kind == "H" {
 			pid, _ := ReadInt32(e, "m_iPlayerID", "m_nPlayerOwnerID")
-			nw, lh, dn, kl, dt, as := st.readHeroTelemetry(pid, team)
+			nw, lh, dn, kl, dt, as := st.readHeroTelemetry(id, pid, team)
 			ef.NW, ef.LH, ef.DN, ef.KL, ef.DT, ef.AS = nw, lh, dn, kl, dt, as
 			ef.It = st.readHeroItems(e)
 			ef.Ab = st.readHeroAbilities(e, rawT)
@@ -1098,6 +1192,8 @@ func (st *extractorState) finalizeAndWrite() (*Manifest, error) {
 	heroList := make([]HeroDescriptor, 0, len(st.heroes))
 	for _, h := range st.heroes {
 		if pn, ok := st.playerNamesByHero[strings.ToLower(h.NpcName)]; ok {
+			h.PlayerName = pn
+		} else if pn, ok := st.playerNamesByHero[normHeroKey(h.NpcName)]; ok {
 			h.PlayerName = pn
 		}
 		heroList = append(heroList, h)
