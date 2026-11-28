@@ -52,6 +52,11 @@ export class ReplayScene {
 
   private terrain: ProceduralTerrain;
   private customMapHolder = new THREE.Group();
+  private customTreesGroup = new THREE.Group();
+  private customTreeMeshes: Array<{
+    mesh: THREE.InstancedMesh;
+    entries: Array<{ x: number; y: number; z: number; yaw: number; scale: number; cut: boolean }>;
+  }> = [];
   private fog: FogOfWarSystem;
   private entitiesGroup = new THREE.Group();
   private projectilesGroup = new THREE.Group();
@@ -174,9 +179,13 @@ export class ReplayScene {
   private onAssetsReloaded() {
     // Swap between custom user 3D map and procedural terrain
     this.customMapHolder.clear();
+    this.customTreesGroup.clear();
+    this.customTreeMeshes = [];
     const customMap = this.assets.getCustomMap();
     if (customMap) {
       this.customMapHolder.add(customMap);
+      this.rebuildCustomTrees();
+      this.customMapHolder.add(this.customTreesGroup);
       this.applyCustomMapTransform();
       this.terrain.group.visible = false;
     } else {
@@ -188,6 +197,77 @@ export class ReplayScene {
       this.syncState(this.lastState, 0);
     }
     this.callbacks.onAssetReport?.(this.assets.getReport());
+  }
+
+  private rebuildCustomTrees() {
+    this.customTreesGroup.clear();
+    this.customTreeMeshes = [];
+    const trees = this.assets.getCustomTrees();
+    if (!trees) return;
+
+    const byType = new Map<string, Array<{ x: number; y: number; z: number; yaw: number; scale: number; cut: boolean }>>();
+    for (const [dx, dy, dz, yaw, sc, tidx] of trees.instances) {
+      const tname = trees.types[tidx];
+      if (!tname || !trees.palette.has(tname)) continue;
+      let arr = byType.get(tname);
+      if (!arr) {
+        arr = [];
+        byType.set(tname, arr);
+      }
+      arr.push({ x: dx, y: dy, z: dz, yaw, scale: sc, cut: false });
+    }
+
+    const dummy = new THREE.Object3D();
+    for (const [tname, entries] of byType) {
+      const item = trees.palette.get(tname);
+      if (!item || entries.length === 0) continue;
+      const inst = new THREE.InstancedMesh(item.geometry, item.material, entries.length);
+      inst.castShadow = false;
+      inst.receiveShadow = true;
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        // Map_dota space is Source 2 Hammer units right-handed: (dx, dz, -dy)
+        dummy.position.set(e.x, e.z, -e.y);
+        dummy.rotation.set(0, (-e.yaw * Math.PI) / 180, 0);
+        dummy.scale.setScalar(e.scale);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      this.customTreesGroup.add(inst);
+      this.customTreeMeshes.push({ mesh: inst, entries });
+    }
+    this.customTreesGroup.visible = this.layers.trees;
+  }
+
+  private syncCustomCutTrees(cutEvents: Array<{ x: number; y: number; action: string }>) {
+    if (this.customTreeMeshes.length === 0) return;
+    const dummy = new THREE.Object3D();
+    for (const bucket of this.customTreeMeshes) {
+      let dirty = false;
+      for (let i = 0; i < bucket.entries.length; i++) {
+        const e = bucket.entries[i];
+        let isCut = false;
+        for (const ev of cutEvents) {
+          if (ev.action === 'cut' && Math.hypot(ev.x - e.x, ev.y - e.y) < 160) {
+            isCut = true;
+            break;
+          }
+        }
+        if (isCut !== e.cut) {
+          e.cut = isCut;
+          dirty = true;
+          dummy.position.set(e.x, e.z, -e.y);
+          dummy.rotation.set(0, (-e.yaw * Math.PI) / 180, 0);
+          dummy.scale.setScalar(isCut ? 0.001 : e.scale);
+          dummy.updateMatrix();
+          bucket.mesh.setMatrixAt(i, dummy.matrix);
+        }
+      }
+      if (dirty) {
+        bucket.mesh.instanceMatrix.needsUpdate = true;
+      }
+    }
   }
 
   setMapTransform(t: MapTransformConfig) {
@@ -212,6 +292,7 @@ export class ReplayScene {
     this.layers = { ...layers };
     this.terrain.setGridVisible(layers.grid);
     this.terrain.setTreesVisible(layers.trees);
+    this.customTreesGroup.visible = layers.trees;
     this.trailsGroup.visible = layers.trails;
     this.projectilesGroup.visible = layers.projectiles;
     if (this.lastState) {
@@ -285,6 +366,7 @@ export class ReplayScene {
 
     // 2. Sync dynamic cut trees & Fog of War
     this.terrain.syncCutTrees(state.cutTrees);
+    this.syncCustomCutTrees(state.cutTrees);
     this.fog.update(state.entities, state.day, strings);
 
     // 3. Sync all 3D entities (heroes, illusions, buildings, creeps, neutrals, wards, couriers, summons, runes)
@@ -364,7 +446,16 @@ export class ReplayScene {
               rec.trailPts.push(trailPt);
               if (rec.trailPts.length > 28) rec.trailPts.shift();
             }
-            rec.trailLine.geometry.setFromPoints(rec.trailPts);
+            const attr = rec.trailLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+            const arr = attr.array as Float32Array;
+            const n = Math.min(28, rec.trailPts.length);
+            for (let i = 0; i < n; i++) {
+              arr[i * 3] = rec.trailPts[i].x;
+              arr[i * 3 + 1] = rec.trailPts[i].y;
+              arr[i * 3 + 2] = rec.trailPts[i].z;
+            }
+            attr.needsUpdate = true;
+            rec.trailLine.geometry.setDrawRange(0, n);
           }
           rec.lastTrailTime = state.t;
         }
@@ -423,8 +514,10 @@ export class ReplayScene {
       category = 'building';
       const side = e.tm === 2 ? 'radiant' : 'dire';
       if (clean.includes('fort') || clean.includes('ancient')) keysToTry.push(`ancient_${side}`, 'ancient');
-      else if (clean.includes('rax') || clean.includes('barracks')) keysToTry.push(`barracks_${side}`, 'barracks');
-      else if (clean.includes('fountain')) keysToTry.push(`fountain_${side}`, 'fountain');
+      else if (clean.includes('rax') || clean.includes('barracks')) {
+        if (clean.includes('range')) keysToTry.push(`barracks_ranged_${side}`);
+        keysToTry.push(`barracks_${side}`, 'barracks');
+      } else if (clean.includes('fountain')) keysToTry.push(`fountain_${side}`, 'fountain');
       else if (clean.includes('outpost')) keysToTry.push('outpost');
       else keysToTry.push(`tower_${side}`, 'tower');
     } else if (e.k === 'W') {
@@ -447,6 +540,20 @@ export class ReplayScene {
     let procedural: ProceduralEntityRig | null = null;
     if (custom) {
       root = custom.root;
+      if (e.k === 'H' || e.k === 'I') {
+        const ringGeo = new THREE.RingGeometry(0.62, 0.82, 28);
+        ringGeo.rotateX(-Math.PI / 2);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: e.tm === 2 ? 0x42b874 : 0xda5245,
+          transparent: true,
+          opacity: e.k === 'I' ? 0.35 : 0.72,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const teamRing = new THREE.Mesh(ringGeo, ringMat);
+        teamRing.position.y = 0.08;
+        root.add(teamRing);
+      }
     } else {
       procedural = createProceduralEntity(e.k, name, e.tm);
       root = procedural.root;
@@ -459,6 +566,8 @@ export class ReplayScene {
     let trailLine: THREE.Line | undefined;
     if (e.k === 'H') {
       const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(28 * 3), 3));
+      geo.setDrawRange(0, 0);
       const mat = new THREE.LineBasicMaterial({
         color: e.tm === 2 ? 0x42b874 : 0xda5245,
         transparent: true,

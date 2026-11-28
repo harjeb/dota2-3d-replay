@@ -28,6 +28,142 @@ export interface AssetLoadReport {
   failedModels: Array<{ key: string; url: string; error: string }>;
 }
 
+export interface CustomTreesData {
+  palette: Map<string, { geometry: THREE.BufferGeometry; material: THREE.Material | THREE.Material[] }>;
+  types: Array<string | null>;
+  /** Each entry: [dotaX, dotaY, dotaZ, yawDeg, scale, typeIdx] */
+  instances: Array<[number, number, number, number, number, number]>;
+}
+
+interface DotaMultiblendMeta {
+  tex1?: number | null;
+  tex2?: number | null;
+  tex3?: number | null;
+  uv?: number[][];
+  tint?: number[][];
+  twoLayer?: boolean;
+}
+
+/**
+ * Patches a Three.js MeshStandardMaterial to evaluate Valve Source 2's 4-layer
+ * height-blended terrain shader (`Dota/Multiblend`) using vertex attributes
+ * `_dota_blend`, `_dota_soft`, per-layer biome tints, and embedded glTF textures `tex1..tex3`.
+ */
+function applyDotaMultiblendShader(
+  mat: THREE.MeshStandardMaterial,
+  tex1: THREE.Texture | null,
+  tex2: THREE.Texture | null,
+  tex3: THREE.Texture | null,
+  meta: DotaMultiblendMeta,
+) {
+  const uv = meta.uv ?? [];
+  const uvVec = (i: number) => {
+    const a = uv[i] ?? [1, 0, 0, 0];
+    return new THREE.Vector4(a[0] || 1, a[1] || 0, a[2] || 0, a[3] || 0);
+  };
+  const tint = meta.tint ?? [];
+  const tintVec = (i: number) => {
+    const a = tint[i] ?? [1, 1, 1];
+    return new THREE.Vector3(a[0] ?? 1, a[1] ?? 1, a[2] ?? 1);
+  };
+  const fallbackTex = mat.map ?? tex1 ?? tex2 ?? tex3;
+  if (!fallbackTex) return;
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uMbTex1 = { value: tex1 ?? fallbackTex };
+    shader.uniforms.uMbTex2 = { value: tex2 ?? fallbackTex };
+    shader.uniforms.uMbTex3 = { value: tex3 ?? fallbackTex };
+    shader.uniforms.uMbHas1 = { value: tex1 ? 1.0 : 0.0 };
+    shader.uniforms.uMbHas2 = { value: tex2 ? 1.0 : 0.0 };
+    shader.uniforms.uMbHas3 = { value: tex3 ? 1.0 : 0.0 };
+    shader.uniforms.uMbTwoLayer = { value: meta.twoLayer ? 1.0 : 0.0 };
+    shader.uniforms.uMbUv0 = { value: uvVec(0) };
+    shader.uniforms.uMbUv1 = { value: uvVec(1) };
+    shader.uniforms.uMbUv2 = { value: uvVec(2) };
+    shader.uniforms.uMbUv3 = { value: uvVec(3) };
+    shader.uniforms.uMbTint0 = { value: tintVec(0) };
+    shader.uniforms.uMbTint1 = { value: tintVec(1) };
+    shader.uniforms.uMbTint2 = { value: tintVec(2) };
+    shader.uniforms.uMbTint3 = { value: tintVec(3) };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+attribute vec4 _dota_blend;
+attribute vec4 _dota_soft;
+varying vec3 vDotaBlend;
+varying vec3 vDotaSoft;
+varying vec2 vDotaUv;`,
+      )
+      .replace(
+        '#include <uv_vertex>',
+        `#include <uv_vertex>
+vDotaBlend = _dota_blend.xyz;
+vDotaSoft = _dota_soft.xyz;
+vDotaUv = uv;`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform sampler2D uMbTex1;
+uniform sampler2D uMbTex2;
+uniform sampler2D uMbTex3;
+uniform float uMbHas1;
+uniform float uMbHas2;
+uniform float uMbHas3;
+uniform float uMbTwoLayer;
+uniform vec4 uMbUv0;
+uniform vec4 uMbUv1;
+uniform vec4 uMbUv2;
+uniform vec4 uMbUv3;
+uniform vec3 uMbTint0;
+uniform vec3 uMbTint1;
+uniform vec3 uMbTint2;
+uniform vec3 uMbTint3;
+varying vec3 vDotaBlend;
+varying vec3 vDotaSoft;
+varying vec2 vDotaUv;
+
+vec2 dotaMbUv(vec2 baseUv, vec4 p) {
+  float scale = max(abs(p.x), 0.0001);
+  float ang = p.y * 0.0174532924;
+  float ca = cos(ang);
+  float sa = sin(ang);
+  vec2 centered = vec2(baseUv.x, 1.0 - baseUv.y) - 0.5;
+  vec2 rot = vec2(ca * centered.x + sa * centered.y, -sa * centered.x + ca * centered.y);
+  vec2 res = rot / scale + vec2(p.z, -p.w) + 0.5;
+  return vec2(res.x, 1.0 - res.y);
+}`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+  vec3 c0 = texture2D( map, dotaMbUv( vDotaUv, uMbUv0 ) ).rgb * uMbTint0;
+  vec4 c1 = texture2D( uMbTex1, dotaMbUv( vDotaUv, uMbUv1 ) );
+  vec4 c2 = texture2D( uMbTex2, dotaMbUv( vDotaUv, uMbUv2 ) );
+  vec4 c3 = texture2D( uMbTex3, dotaMbUv( vDotaUv, uMbUv3 ) );
+  c1.rgb *= uMbTint1;
+  c2.rgb *= uMbTint2;
+  c3.rgb *= uMbTint3;
+  vec3 soft = max( vDotaSoft, vec3( 0.001 ) );
+
+  float w1 = uMbHas1 * smoothstep( max( c1.a - soft.x, 0.0 ), min( c1.a + soft.x, 1.0 ), vDotaBlend.x );
+  float rem = 1.0 - w1;
+  float w2 = (1.0 - uMbTwoLayer) * uMbHas2 * min( rem, smoothstep( max( c2.a - soft.y, 0.0 ), min( c2.a + soft.y, 1.0 ), vDotaBlend.y ) );
+  rem -= w2;
+  float w3 = (1.0 - uMbTwoLayer) * uMbHas3 * min( rem, smoothstep( max( c3.a - soft.z, 0.0 ), min( c3.a + soft.z, 1.0 ), vDotaBlend.z ) );
+  float w0 = max( 0.0, rem - w3 );
+  diffuseColor.rgb *= ( c0 * w0 + c1.rgb * w1 + c2.rgb * w2 + c3.rgb * w3 );
+#endif`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'dota-multiblend-v2';
+  mat.needsUpdate = true;
+}
+
 const CLIP_MATCHERS: Record<'idle' | 'move' | 'attack' | 'cast' | 'death', RegExp> = {
   idle: /idle|stand|wait|breathe/i,
   move: /run|walk|move|sprint|haste/i,
@@ -47,10 +183,12 @@ export class AssetManager {
   private texLoader: THREE.TextureLoader;
   private manifest: AssetManifest | null = null;
   private cache = new Map<string, LoadedModelEntry>();
+  private normalizedCache = new Map<string, LoadedModelEntry>();
   private inflight = new Map<string, Promise<LoadedModelEntry | null>>();
   private failed = new Map<string, { url: string; error: string }>();
   private mapGltf: THREE.Object3D | null = null;
   private minimapTex: THREE.Texture | null = null;
+  private customTrees: CustomTreesData | null = null;
   private onUpdate?: () => void;
 
   constructor(onUpdate?: () => void) {
@@ -59,6 +197,49 @@ export class AssetManager {
     const draco = new DRACOLoader();
     draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
     this.gltfLoader.setDRACOLoader(draco);
+    this.gltfLoader.register((parser) => ({
+      name: 'DOTA_multiblend',
+      afterRoot: async (gltf) => {
+        const mats = new Set<THREE.MeshStandardMaterial>();
+        gltf.scene.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const m of list) {
+            if (m && (m as THREE.MeshStandardMaterial).isMeshStandardMaterial && m.userData?.dotaMultiblend) {
+              mats.add(m as THREE.MeshStandardMaterial);
+            }
+          }
+        });
+        if (mats.size === 0) return;
+
+        const loadTex = async (idx: number | null | undefined): Promise<THREE.Texture | null> => {
+          if (typeof idx !== 'number') return null;
+          try {
+            const t = (await parser.getDependency('texture', idx)) as THREE.Texture;
+            t.colorSpace = THREE.SRGBColorSpace;
+            t.wrapS = THREE.RepeatWrapping;
+            t.wrapT = THREE.RepeatWrapping;
+            t.needsUpdate = true;
+            return t;
+          } catch {
+            return null;
+          }
+        };
+
+        await Promise.all(
+          [...mats].map(async (m) => {
+            const meta = m.userData.dotaMultiblend as DotaMultiblendMeta;
+            const [t1, t2, t3] = await Promise.all([
+              loadTex(meta.tex1),
+              loadTex(meta.tex2),
+              loadTex(meta.tex3),
+            ]);
+            applyDotaMultiblendShader(m, t1, t2, t3, meta);
+          }),
+        );
+      },
+    }));
     this.texLoader = new THREE.TextureLoader();
   }
 
@@ -74,13 +255,19 @@ export class AssetManager {
     return this.minimapTex;
   }
 
+  getCustomTrees(): CustomTreesData | null {
+    return this.customTrees;
+  }
+
   async setManifest(manifest: AssetManifest): Promise<AssetLoadReport> {
     this.manifest = manifest;
     this.cache.clear();
+    this.normalizedCache.clear();
     this.inflight.clear();
     this.failed.clear();
     this.mapGltf = null;
     this.minimapTex = null;
+    this.customTrees = null;
 
     // Load custom 3D map if user provided one in assets/map/
     if (manifest.map?.model) {
@@ -89,7 +276,7 @@ export class AssetManager {
         gltf.scene.traverse((obj) => {
           if ((obj as THREE.Mesh).isMesh) {
             obj.receiveShadow = true;
-            obj.castShadow = true;
+            obj.castShadow = false;
           }
         });
         this.mapGltf = gltf.scene;
@@ -98,6 +285,39 @@ export class AssetManager {
           url: manifest.map.model,
           error: err instanceof Error ? err.message : String(err),
         });
+      }
+    }
+
+    // Load optional real Dota 2 instanced trees palette + placements
+    if (manifest.map?.treesModel && manifest.map?.treesData) {
+      try {
+        const [treeGltf, treeResp] = await Promise.all([
+          this.loadRawGltf(manifest.map.treesModel),
+          fetch(`${manifest.map.treesData}?v=${Date.now()}`),
+        ]);
+        if (treeResp.ok) {
+          const treeJson = (await treeResp.json()) as {
+            types: Array<string | null>;
+            instances: Array<[number, number, number, number, number, number]>;
+          };
+          const palette = new Map<string, { geometry: THREE.BufferGeometry; material: THREE.Material | THREE.Material[] }>();
+          for (const child of treeGltf.scene.children) {
+            const name = child.name;
+            let foundMesh: THREE.Mesh | null = null;
+            child.traverse((o) => {
+              if (!foundMesh && (o as THREE.Mesh).isMesh) foundMesh = o as THREE.Mesh;
+            });
+            if (foundMesh && name) {
+              const m = foundMesh as THREE.Mesh;
+              palette.set(name, { geometry: m.geometry, material: m.material });
+            }
+          }
+          if (palette.size > 0 && treeJson.instances?.length > 0) {
+            this.customTrees = { palette, types: treeJson.types, instances: treeJson.instances };
+          }
+        }
+      } catch {
+        // Optional enhancement; fall back gracefully
       }
     }
 
@@ -161,6 +381,10 @@ export class AssetManager {
           animations: gltf.animations ?? [],
         };
         this.cache.set(cacheKey, entry);
+        const [cat, raw] = cacheKey.split(':');
+        if (cat && raw) {
+          this.normalizedCache.set(`${cat}:${raw.replace(/_/g, '')}`, entry);
+        }
         return entry;
       })
       .catch((err) => {
@@ -185,7 +409,9 @@ export class AssetManager {
   instantiateCustom(category: 'hero' | 'building' | 'unit' | 'ward', keysToTry: string[]): BoundInstance | null {
     for (const rawKey of keysToTry) {
       const k = rawKey.toLowerCase().replace(/^npc_dota_hero_/, '').replace(/^npc_dota_/, '');
-      const entry = this.cache.get(`${category}:${k}`);
+      const entry =
+        this.cache.get(`${category}:${k}`) ??
+        this.normalizedCache.get(`${category}:${k.replace(/_/g, '')}`);
       if (!entry) continue;
 
       const root = new THREE.Group();

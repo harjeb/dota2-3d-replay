@@ -71,7 +71,14 @@ async function scanModels(dirPath, urlPrefix) {
 }
 
 async function scanMapDir(dirPath) {
-  const out = { model: null, minimapTexture: null, heightmap: null, files: [] };
+  const out = {
+    model: null,
+    minimapTexture: null,
+    heightmap: null,
+    treesModel: null,
+    treesData: null,
+    files: [],
+  };
   if (!existsSync(dirPath)) return out;
   const entries = await readdir(dirPath, { withFileTypes: true });
   for (const ent of entries) {
@@ -81,11 +88,18 @@ async function scanMapDir(dirPath) {
     const url = `/assets/map/${encodeURIComponent(ent.name)}`;
     if (MODEL_EXTS.has(ext)) {
       out.files.push(url);
-      if (!out.model) out.model = url;
+      if (lower.includes('tree')) {
+        out.treesModel = url;
+      } else if (!out.model || lower === 'map.glb' || lower === 'map.gltf') {
+        out.model = url;
+      }
     } else if (IMAGE_EXTS.has(ext)) {
       out.files.push(url);
       if (lower.includes('height')) out.heightmap = url;
       else if (lower.includes('minimap') || lower.includes('map')) out.minimapTexture = url;
+    } else if (ext === '.json' && lower.includes('tree')) {
+      out.files.push(url);
+      out.treesData = url;
     }
   }
   return out;
@@ -157,6 +171,8 @@ export async function loadResolvedAssetManifest(assetsDir) {
       model: custom.map?.model || mapScan.model || null,
       minimapTexture: custom.map?.minimapTexture || mapScan.minimapTexture || null,
       heightmap: custom.map?.heightmap || mapScan.heightmap || null,
+      treesModel: custom.map?.treesModel || mapScan.treesModel || null,
+      treesData: custom.map?.treesData || mapScan.treesData || null,
       discoveredFiles: mapScan.files,
       transform: mergedTransform,
     },

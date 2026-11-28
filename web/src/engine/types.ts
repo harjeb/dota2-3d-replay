@@ -235,6 +235,8 @@ export interface AssetManifest {
     model: string | null;
     minimapTexture: string | null;
     heightmap: string | null;
+    treesModel?: string | null;
+    treesData?: string | null;
     discoveredFiles?: string[];
     transform: MapTransformConfig;
   };

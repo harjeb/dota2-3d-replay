@@ -9,11 +9,23 @@ bin/
 # Runtime downloaded/cached replays (user .dem & extracted chunks)
 data/replays/
 
+# Extracted third-party 3D models & textures (local only, do not commit to public repo)
+assets/**/*.glb
+assets/**/*.gltf
+assets/**/*.bin
+assets/**/*.png
+assets/**/*.jpg
+assets/**/*.jpeg
+assets/**/*.webp
+assets/map/trees.json
+
 # Local environment secrets
 .env
 .env.*
 !.env.example
 
-# OS / editor artifacts
+# OS / editor / Python artifacts
 .DS_Store
 *.log
+__pycache__/
+*.pyc
