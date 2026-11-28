@@ -1,0 +1,41 @@
+:root {
+  /* Core Broadcast Obsidian Surface Scale */
+  --bg-void: #070a0e;
+  --bg-surface: rgba(14, 18, 25, 0.88);
+  --bg-surface-solid: #0f141c;
+  --bg-elevated: rgba(22, 28, 38, 0.94);
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --bg-active: rgba(204, 163, 86, 0.16);
+
+  /* Neutral Hairlines */
+  --border-subtle: rgba(226, 232, 240, 0.09);
+  --border-strong: rgba(226, 232, 240, 0.18);
+  --border-gold: rgba(204, 163, 86, 0.45);
+
+  /* Typography */
+  --font-sans: 'Inter', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --text-primary: #eef2f6;
+  --text-secondary: #9aa7b8;
+  --text-muted: #647184;
+
+  /* Tactical Semantic Palette */
+  --gold: #cca356;
+  --gold-bright: #e5c378;
+  --radiant: #42b874;
+  --radiant-dim: rgba(66, 184, 116, 0.22);
+  --dire: #da5245;
+  --dire-dim: rgba(218, 82, 69, 0.22);
+  --mana: #3c8ce7;
+  --neutral: #c79a4b;
+  --ward-obs: #e8be4a;
+  --ward-sen: #4ca3e8;
+
+  /* Elevation & Radius */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --shadow-panel: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --blur-hud: blur(12px);
+}

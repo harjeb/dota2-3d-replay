@@ -1,0 +1,236 @@
+/**
+ * Dota 2 3D Replay Server — Express API + SSE Job Progress + Chunk Streaming + Custom 3D Asset Host.
+ */
+import express from 'express';
+import { createReadStream, existsSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadResolvedAssetManifest, saveMapTransform } from './assetsScanner.js';
+import { ensureDemoReplay, importDota2AiTrace } from './demoReplay.js';
+import { createReplayPipeline } from './pipeline.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(__dirname, '..');
+const DATA_DIR = resolve(process.env.REPLAY_DATA_DIR || join(ROOT, 'data'));
+const ASSETS_DIR = resolve(process.env.ASSETS_DIR || join(ROOT, 'assets'));
+const EXTRACTOR_BIN = resolve(process.env.DOTA3D_EXTRACT_BIN || join(ROOT, 'bin', 'dota3d-extract'));
+const WEB_DIST = resolve(ROOT, 'web', 'dist');
+const PORT = Number(process.env.PORT || 3456);
+
+const SAFE_ID = /^[A-Za-z0-9._-]{1,64}$/;
+
+export function createServerApp() {
+  const app = express();
+  const pipeline = createReplayPipeline({
+    dataDir: DATA_DIR,
+    extractorBin: EXTRACTOR_BIN,
+    log: (msg) => console.log(`[3d-replay] ${msg}`),
+  });
+
+  // Allow CORS in local dev (Vite proxy or direct cross-port requests)
+  app.use((req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Filename, X-Match-Id, X-Sample-Hz');
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+    return next();
+  });
+
+  // JSON parsing for non-upload routes
+  app.use((req, res, next) => {
+    if (req.path === '/api/replays/upload') return next();
+    return express.json({ limit: '2mb' })(req, res, next);
+  });
+
+  // Serve user-supplied 3D models, maps, heightmaps & textures directly
+  app.use('/assets', express.static(ASSETS_DIR, { maxAge: 0, etag: true }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      extractorReady: existsSync(EXTRACTOR_BIN),
+      dataDir: DATA_DIR,
+      assetsDir: ASSETS_DIR,
+      steamGcConfigured: Boolean(process.env.STEAM_RETRIEVER_URL && process.env.STEAM_RETRIEVER_SECRET),
+    });
+  });
+
+  // List all available parsed 3D replays
+  app.get('/api/replays', async (_req, res) => {
+    try {
+      const replays = await pipeline.listReplays();
+      res.json({ replays });
+    } catch (err) {
+      res.status(500).json({ error: err?.message || 'failed to list replays' });
+    }
+  });
+
+  // Start downloading a replay by Match ID (or direct official Valve/Perfect World URL)
+  app.post('/api/replays/download', (req, res) => {
+    const matchId = String(req.body?.matchId ?? '').trim();
+    const replayUrl = typeof req.body?.replayUrl === 'string' ? req.body.replayUrl.trim() : '';
+    const hz = Math.min(30, Math.max(1, Number(req.body?.hz) || 5));
+    if (!/^[1-9]\d{4,14}$/.test(matchId)) {
+      return res.status(400).json({ error: 'invalid_match_id', message: 'Please provide a valid Dota 2 Match ID' });
+    }
+    const job = pipeline.startDownloadJob({ matchId, replayUrl, hz });
+    return res.status(202).json(job);
+  });
+
+  // Upload a local .dem / .dem.bz2 / .dem.zst binary stream directly
+  app.post('/api/replays/upload', async (req, res) => {
+    try {
+      const filename = String(req.headers['x-filename'] || 'uploaded.dem');
+      const matchIdHint = String(req.headers['x-match-id'] || '').trim() || undefined;
+      const hz = Math.min(30, Math.max(1, Number(req.headers['x-sample-hz']) || 5));
+      const job = await pipeline.startUploadJob({ reqStream: req, filename, matchIdHint, hz });
+      res.status(202).json(job);
+    } catch (err) {
+      res.status(400).json({ error: err?.code || 'upload_failed', message: err?.message || 'Upload failed' });
+    }
+  });
+
+  // Job polling endpoint
+  app.get('/api/replays/jobs/:jobId', (req, res) => {
+    const job = pipeline.getJob(req.params.jobId);
+    if (!job) return res.status(404).json({ error: 'job_not_found' });
+    return res.json(job);
+  });
+
+  // Live SSE progress stream for a download/upload job
+  app.get('/api/replays/jobs/:jobId/events', (req, res) => {
+    const job = pipeline.getJob(req.params.jobId);
+    if (!job) return res.status(404).json({ error: 'job_not_found' });
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const send = (state) => {
+      res.write(`data: ${JSON.stringify(state)}\n\n`);
+      if (state.status === 'done' || state.status === 'failed') {
+        unsub();
+        res.end();
+      }
+    };
+    const unsub = pipeline.subscribeJob(req.params.jobId, send);
+    send(job);
+    req.on('close', unsub);
+  });
+
+  // Read replay manifest
+  app.get('/api/replays/:id/manifest', async (req, res) => {
+    const { id } = req.params;
+    if (!SAFE_ID.test(id)) return res.status(400).json({ error: 'invalid_id' });
+    const manifestPath = join(pipeline.replaysDir, id, 'manifest.json');
+    try {
+      const text = await readFile(manifestPath, 'utf8');
+      res.setHeader('Content-Type', 'application/json');
+      return res.send(text);
+    } catch {
+      return res.status(404).json({ error: 'replay_not_found' });
+    }
+  });
+
+  // Stream a compressed 30-second 3D spatial chunk (browser automatically gunzips Content-Encoding: gzip!)
+  app.get('/api/replays/:id/chunks/:idx', async (req, res) => {
+    const { id, idx } = req.params;
+    if (!SAFE_ID.test(id) || !/^\d{1,4}$/.test(idx)) {
+      return res.status(400).json({ error: 'invalid_chunk_request' });
+    }
+    const chunkFile = join(pipeline.replaysDir, id, 'chunks', `chunk_${String(Number(idx)).padStart(3, '0')}.json.gz`);
+    try {
+      await stat(chunkFile);
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      createReadStream(chunkFile).pipe(res);
+    } catch {
+      res.status(404).json({ error: 'chunk_not_found' });
+    }
+  });
+
+  // Download the preserved original .dem/.dem.bz2 file (proving we never delete raw replay data!)
+  app.get('/api/replays/:id/dem', async (req, res) => {
+    const { id } = req.params;
+    if (!SAFE_ID.test(id)) return res.status(400).json({ error: 'invalid_id' });
+    try {
+      const manifest = JSON.parse(await readFile(join(pipeline.replaysDir, id, 'manifest.json'), 'utf8'));
+      const demFile = manifest?.stats?.demFile;
+      if (!demFile || !SAFE_ID.test(demFile)) {
+        return res.status(404).json({ error: 'no_original_dem' });
+      }
+      const fullPath = join(pipeline.replaysDir, id, demFile);
+      await stat(fullPath);
+      res.setHeader('Content-Disposition', `attachment; filename="${demFile}"`);
+      res.setHeader('Content-Type', 'application/octet-stream');
+      createReadStream(fullPath).pipe(res);
+    } catch {
+      res.status(404).json({ error: 'dem_not_found' });
+    }
+  });
+
+  // Dynamic 3D Asset Manifest (auto-discovers user's dropped .glb/.gltf maps & models)
+  app.get('/api/assets/manifest', async (_req, res) => {
+    try {
+      const manifest = await loadResolvedAssetManifest(ASSETS_DIR);
+      res.json(manifest);
+    } catch (err) {
+      res.status(500).json({ error: err?.message || 'asset_scan_failed' });
+    }
+  });
+
+  // Save calibrated map coordinate transform directly to assets/manifest.json
+  app.put('/api/assets/transform', async (req, res) => {
+    try {
+      const allowedKeys = ['scale', 'heightScale', 'modelScale', 'offsetX', 'offsetY', 'offsetZ', 'rotYDeg', 'flipZ', 'useReplayZ'];
+      const patch = {};
+      for (const k of allowedKeys) {
+        if (k in (req.body ?? {})) patch[k] = req.body[k];
+      }
+      const updated = await saveMapTransform(ASSETS_DIR, patch);
+      res.json(updated);
+    } catch (err) {
+      res.status(500).json({ error: err?.message || 'transform_save_failed' });
+    }
+  });
+
+  // Serve built frontend in production mode
+  if (existsSync(WEB_DIST)) {
+    app.use(express.static(WEB_DIST));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/') || req.path.startsWith('/assets/')) return next();
+      return res.sendFile(join(WEB_DIST, 'index.html'));
+    });
+  }
+
+  return { app, pipeline };
+}
+
+async function boot() {
+  const { app, pipeline } = createServerApp();
+  await loadResolvedAssetManifest(ASSETS_DIR);
+  await ensureDemoReplay(pipeline.replaysDir);
+
+  // Also import real match trace fixture from harjeb/dota2.ai if present so user has a real-match sample too
+  const fixtureTrace = '/home/antigravity/harjeb/dota2.ai/packages/review-engine/test/fixtures/trace-9100904020.json.gz';
+  if (existsSync(fixtureTrace)) {
+    try {
+      await importDota2AiTrace(fixtureTrace, pipeline.replaysDir);
+    } catch (err) {
+      console.warn(`[3d-replay] optional fixture trace import skipped: ${err?.message}`);
+    }
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`[dota2-3d-replay] server listening on http://localhost:${PORT}`);
+    console.log(`[dota2-3d-replay] replays dir: ${pipeline.replaysDir}`);
+    console.log(`[dota2-3d-replay] custom 3D assets dir: ${ASSETS_DIR}`);
+    console.log(`[dota2-3d-replay] Go extractor: ${existsSync(EXTRACTOR_BIN) ? EXTRACTOR_BIN : 'NOT BUILT (run npm run build:extractor)'}`);
+  });
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  boot();
+}

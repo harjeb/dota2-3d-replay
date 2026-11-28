@@ -1,0 +1,22 @@
+{
+  "name": "dota2-3d-replay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone Dota 2 3D Replay Downloader, Full Spatial Extractor & WebGL Replay Engine",
+  "scripts": {
+    "build:extractor": "cd extractor && go build -o ../bin/dota3d-extract .",
+    "build:web": "cd web && npm run build",
+    "build": "npm run build:extractor && npm run build:web",
+    "dev:server": "node server/index.js",
+    "dev:web": "cd web && npm run dev",
+    "start": "node server/index.js",
+    "test": "node --test server/test/*.test.js && cd extractor && go test ./..."
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  },
+  "engines": {
+    "node": ">=20.10.0"
+  }
+}

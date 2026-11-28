@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+web/node_modules/
+
+# Build outputs & compiled binaries
+web/dist/
+bin/
+
+# Runtime downloaded/cached replays (user .dem & extracted chunks)
+data/replays/
+
+# Local environment secrets
+.env
+.env.*
+!.env.example
+
+# OS / editor artifacts
+.DS_Store
+*.log

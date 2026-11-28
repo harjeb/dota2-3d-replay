@@ -1,0 +1,24 @@
+{
+  "schema": "dota2-3d-assets/v1",
+  "description": "Drop your custom Dota 2 3D map (.glb/.gltf) into assets/map/ and hero/unit/building/ward models into assets/heroes/, assets/buildings/, assets/units/, assets/wards/. Files are auto-discovered by filename, or you can override paths, scales, and animation clips below.",
+  "map": {
+    "model": null,
+    "minimapTexture": null,
+    "heightmap": null,
+    "transform": {
+      "scale": 0.01,
+      "heightScale": 0.01,
+      "modelScale": 1,
+      "offsetX": 0,
+      "offsetY": 0,
+      "offsetZ": 0,
+      "rotYDeg": 0,
+      "flipZ": true,
+      "useReplayZ": true
+    }
+  },
+  "heroes": {},
+  "buildings": {},
+  "units": {},
+  "wards": {}
+}
