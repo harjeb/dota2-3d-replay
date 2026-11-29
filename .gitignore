@@ -21,6 +21,9 @@ assets/map/trees.json
 assets/particles/
 assets/ui/
 
+# Release tarballs produced by the packaging step
+dist-package/
+
 # Local environment secrets
 .env
 .env.*
