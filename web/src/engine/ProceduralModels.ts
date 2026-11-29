@@ -334,31 +334,90 @@ export function createProceduralEntity(kind: string, name: string, team: number)
   };
 }
 
-/** Creates a 3D projectile mesh (sleek spear for linear spell, glowing orb for tracking attack/spell). */
-export function createProjectileMesh(type: 'linear' | 'tracking', isAttack: boolean, team: number): THREE.Group {
+/** Creates a 3D projectile mesh (signature linear spell or glowing bolt for tracking attack/spell). */
+export function createProjectileMesh(
+  type: 'linear' | 'tracking',
+  isAttack: boolean,
+  team: number,
+  srcName = '',
+): THREE.Group {
   const g = new THREE.Group();
   const color = team === 2 ? 0x62f2a0 : team === 3 ? 0xff7061 : 0xf4cf6b;
   if (type === 'linear') {
-    const core = new THREE.Mesh(
-      new THREE.ConeGeometry(0.32, 1.85, 8),
-      new THREE.MeshBasicMaterial({ color }),
-    );
-    core.rotation.x = Math.PI / 2;
-    g.add(core);
-    const trail = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.08, 0.26, 2.2, 8),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45 }),
-    );
-    trail.rotation.x = Math.PI / 2;
-    trail.position.z = -1.3;
-    g.add(trail);
+    const low = srcName.toLowerCase();
+    if (low.includes('spectre')) {
+      // Shadowy Spectral Dagger blade + dark violet wake
+      const blade = new THREE.Mesh(
+        new THREE.ConeGeometry(0.36, 1.9, 4),
+        new THREE.MeshBasicMaterial({ color: 0xa77bff }),
+      );
+      blade.rotation.x = Math.PI / 2;
+      blade.scale.set(1.3, 1, 0.45);
+      g.add(blade);
+      const wake = new THREE.Mesh(
+        new THREE.BoxGeometry(0.95, 0.08, 3.2),
+        new THREE.MeshBasicMaterial({ color: 0x3b1f6e, transparent: true, opacity: 0.72, depthWrite: false }),
+      );
+      wake.position.z = -1.6;
+      g.add(wake);
+    } else if (low.includes('venomancer')) {
+      // Toxic green Venomous Gale poison wave
+      const head = new THREE.Mesh(
+        new THREE.SphereGeometry(0.45, 10, 8),
+        new THREE.MeshBasicMaterial({ color: 0xa6ea4c }),
+      );
+      head.scale.set(1.2, 0.7, 1.8);
+      g.add(head);
+      const mist = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.2, 0.75, 2.4, 8),
+        new THREE.MeshBasicMaterial({ color: 0x6fd62c, transparent: true, opacity: 0.5, depthWrite: false }),
+      );
+      mist.rotation.x = Math.PI / 2;
+      mist.position.z = -1.2;
+      g.add(mist);
+    } else if (low.includes('lion')) {
+      // Fiery crimson shockwave dart matching Lion's 3D Impale spikes
+      const dart = new THREE.Mesh(
+        new THREE.ConeGeometry(0.32, 1.75, 6),
+        new THREE.MeshBasicMaterial({ color: 0xff5b3a }),
+      );
+      dart.rotation.x = Math.PI / 2;
+      g.add(dart);
+    } else {
+      const core = new THREE.Mesh(
+        new THREE.ConeGeometry(0.32, 1.85, 8),
+        new THREE.MeshBasicMaterial({ color }),
+      );
+      core.rotation.x = Math.PI / 2;
+      g.add(core);
+      const trail = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.08, 0.26, 2.2, 8),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45 }),
+      );
+      trail.rotation.x = Math.PI / 2;
+      trail.position.z = -1.3;
+      g.add(trail);
+    }
   } else {
-    const r = isAttack ? 0.22 : 0.42;
-    const orb = new THREE.Mesh(
-      new THREE.SphereGeometry(r, 10, 8),
-      new THREE.MeshBasicMaterial({ color: isAttack ? 0xf6de97 : color }),
+    const boltColor = isAttack ? (team === 2 ? 0x8ef5b8 : team === 3 ? 0xff8a65 : 0xf7c96b) : color;
+    const core = new THREE.Mesh(
+      new THREE.SphereGeometry(isAttack ? 0.09 : 0.16, 8, 6),
+      new THREE.MeshBasicMaterial({ color: boltColor }),
     );
-    g.add(orb);
+    core.scale.set(1, 1, isAttack ? 2.8 : 2.0);
+    g.add(core);
+
+    const halo = new THREE.Mesh(
+      new THREE.SphereGeometry(isAttack ? 0.16 : 0.28, 8, 6),
+      new THREE.MeshBasicMaterial({
+        color: boltColor,
+        transparent: true,
+        opacity: isAttack ? 0.32 : 0.35,
+        depthWrite: false,
+      }),
+    );
+    halo.scale.set(1, 1, isAttack ? 2.2 : 1.8);
+    g.add(halo);
   }
   return g;
 }

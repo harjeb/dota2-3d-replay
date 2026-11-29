@@ -87,6 +87,7 @@ type ReplayStats struct {
 	TotalFrames          int    `json:"totalFrames"`
 	TotalEntitiesTracked int    `json:"totalEntitiesTracked"`
 	ProjectileCount      int    `json:"projectileCount"`
+	ParticleCount        int    `json:"particleCount"`
 	CombatEventCount     int    `json:"combatEventCount"`
 	PingCount            int    `json:"pingCount"`
 	TreeEventCount       int    `json:"treeEventCount"`
@@ -185,6 +186,9 @@ type ProjectileEvent struct {
 	IsAttack bool    `json:"isAttack,omitempty"`
 	Team     int32   `json:"team,omitempty"`
 	NameIdx  int32   `json:"nameIdx,omitempty"`
+	// VpcfIdx is the stringTable index of the projectile's real Source 2 particle system
+	// (resolved from CreateLinearProjectile.particle_index / TE_Projectile.particle_system_handle).
+	VpcfIdx int32 `json:"vpcf,omitempty"`
 }
 
 type SpatialEvent struct {
@@ -220,6 +224,25 @@ type TreeEvent struct {
 	Z      float64 `json:"z"`
 }
 
+// ParticleEvent is one Source 2 particle effect instance (spell/item VFX) with its
+// owner, control points and lifetime. Hash is a stringTable index of "fx_<hash>";
+// Label is the stringTable index of the correlated ability/item name (or -1).
+type ParticleEvent struct {
+	Idx    uint32       `json:"idx"`
+	T0     float64      `json:"t0"`
+	T1     float64      `json:"t1"`
+	Hash   int32        `json:"h"`
+	Label  int32        `json:"ab"`
+	Owner  int32        `json:"own,omitempty"`
+	Team   int32        `json:"tm,omitempty"`
+	Attach int32        `json:"at"`
+	OX     float64      `json:"ox,omitempty"`
+	OY     float64      `json:"oy,omitempty"`
+	OZ     float64      `json:"oz,omitempty"`
+	Cps    [][4]float64 `json:"cp,omitempty"` // [controlPoint, x, y, z]
+	CpEnts [][2]int32   `json:"ce,omitempty"` // [controlPoint, entityId]
+}
+
 type Chunk struct {
 	Index       int               `json:"index"`
 	From        float64           `json:"from"`
@@ -229,4 +252,5 @@ type Chunk struct {
 	Events      []SpatialEvent    `json:"events"`
 	Pings       []PingEvent       `json:"pings"`
 	Trees       []TreeEvent       `json:"trees"`
+	Particles   []ParticleEvent   `json:"particles"`
 }

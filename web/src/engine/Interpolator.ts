@@ -2,6 +2,7 @@ import type {
   EntityFrame,
   InterpolatedProjectile,
   InterpolatedState,
+  ParticleEvent,
   PingEvent,
   ProjectileEvent,
   ReplayChunk,
@@ -151,6 +152,19 @@ export function interpolateReplayState(
     }
   }
 
+  // Spell / item particle effects alive at `t`
+  const activeParticles: ParticleEvent[] = [];
+  const seenParticles = new Set<string>();
+  for (const c of windowChunks) {
+    for (const pe of c.particles ?? []) {
+      if (t < pe.t0 || t > pe.t1) continue;
+      const key = `${pe.idx}:${pe.t0}`;
+      if (seenParticles.has(key)) continue;
+      seenParticles.add(key);
+      activeParticles.push(pe);
+    }
+  }
+
   const activePings: Array<PingEvent & { age: number }> = [];
   for (const c of windowChunks) {
     for (const pg of c.pings ?? []) {
@@ -180,6 +194,7 @@ export function interpolateReplayState(
     entities,
     entityMap,
     projectiles,
+    activeParticles,
     activeEvents,
     activePings,
     cutTrees,
@@ -196,6 +211,9 @@ function evaluateProjectile(
   const dt = t - p.tStart;
   const progress = Math.max(0, Math.min(1, dt / dur));
   const name = p.nameIdx != null && p.nameIdx >= 0 ? strings[p.nameIdx] ?? '' : '';
+  const vpcf = p.vpcf != null && p.vpcf > 0 ? strings[p.vpcf] : undefined;
+  const srcEnt = p.srcId ? entityMap.get(p.srcId) : undefined;
+  const srcName = srcEnt && srcEnt.n >= 0 ? strings[srcEnt.n] ?? '' : '';
 
   if (p.type === 'linear') {
     const vx = p.vx ?? 0;
@@ -204,6 +222,8 @@ function evaluateProjectile(
     const y = p.sy + vy * dt;
     const z = p.sz + 40;
     const yaw = (((Math.atan2(vy, vx) * 180) / Math.PI) % 360 + 360) % 360;
+    const dist = p.distance || Math.hypot(vx, vy) * dur;
+    const spd = Math.hypot(vx, vy) || 1;
     return {
       key: `lin:${p.handle}:${p.tStart}`,
       type: 'linear',
@@ -216,19 +236,37 @@ function evaluateProjectile(
       team: p.team ?? 0,
       progress,
       name,
+      srcName,
+      vpcf,
+      srcId: p.srcId,
+      sx: p.sx,
+      sy: p.sy,
+      sz: p.sz,
+      tx: p.sx + (vx / spd) * dist,
+      ty: p.sy + (vy / spd) * dist,
+      tz: p.sz,
+      vx,
+      vy,
+      speed: spd,
+      tStart: p.tStart,
     };
   }
 
-  // Tracking projectile homes in on live target entity position if present
+  // Tracking projectile homes straight in on the live target entity (towers fire from their top crystal/brazier)
   const tgt = p.tgtId ? entityMap.get(p.tgtId) : undefined;
   const tx = tgt ? tgt.x : (p.tx ?? p.sx);
   const ty = tgt ? tgt.y : (p.ty ?? p.sy);
   const tz = tgt ? tgt.z : (p.tz ?? p.sz);
+  const launchOffZ = vpcf?.includes('ranged_tower_')
+    ? 315
+    : vpcf?.includes('fountain_attack')
+      ? 340
+      : srcName.includes('tower')
+        ? 315
+        : 90;
   const x = lerp(p.sx, tx, progress);
   const y = lerp(p.sy, ty, progress);
-  // Slight ballistic arc for ranged attacks / spells
-  const arc = Math.sin(progress * Math.PI) * (p.isAttack ? 65 : 95);
-  const z = lerp(p.sz, tz, progress) + 55 + arc;
+  const z = lerp(p.sz + launchOffZ, tz + 60, progress);
   const yaw = (((Math.atan2(ty - p.sy, tx - p.sx) * 180) / Math.PI) % 360 + 360) % 360;
 
   return {
@@ -243,5 +281,17 @@ function evaluateProjectile(
     team: p.team ?? 0,
     progress,
     name,
+    srcName,
+    vpcf,
+    srcId: p.srcId,
+    tgtId: p.tgtId,
+    sx: p.sx,
+    sy: p.sy,
+    sz: p.sz + launchOffZ,
+    tx,
+    ty,
+    tz: tz + 60,
+    speed: p.speed,
+    tStart: p.tStart,
   };
 }

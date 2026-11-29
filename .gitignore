@@ -18,6 +18,8 @@ assets/**/*.jpg
 assets/**/*.jpeg
 assets/**/*.webp
 assets/map/trees.json
+assets/particles/
+assets/ui/
 
 # Local environment secrets
 .env

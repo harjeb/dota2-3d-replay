@@ -1,7 +1,8 @@
 import { Box, Download, Moon, Sun } from 'lucide-react';
 import React, { useState } from 'react';
-import { formatClock, formatHeroName, heroPortraitUrl } from '../api/client';
+import { formatClock, heroPortraitCdnUrl } from '../api/client';
 import type { EntityFrame, HeroDescriptor, ReplayManifest } from '../engine/types';
+import { type DotaUiI18n, getHeroName, localHeroIconUrl, useDotaI18n } from '../i18n/dotaI18n';
 
 interface Props {
   lang: 'zh' | 'en';
@@ -23,29 +24,38 @@ const HeroSlot: React.FC<{
   hero: HeroDescriptor;
   entity: EntityFrame | undefined;
   selected: boolean;
+  lang: 'zh' | 'en';
+  db: DotaUiI18n | null;
   onClick: () => void;
-}> = ({ hero, entity, selected, onClick }) => {
-  const [imgErr, setImgErr] = useState(false);
+}> = ({ hero, entity, selected, lang, db, onClick }) => {
+  const [fallbackStep, setFallbackStep] = useState<0 | 1 | 2>(0);
   const hpPct = entity && entity.mhp > 0 ? Math.max(0, Math.min(100, (entity.hp / entity.mhp) * 100)) : 100;
   const mpPct = entity && entity.mmp && entity.mmp > 0 ? Math.max(0, Math.min(100, ((entity.mp ?? 0) / entity.mmp) * 100)) : 0;
   const isDead = entity ? entity.al === 0 : false;
   const side = hero.team === 2 ? 'radiant' : 'dire';
+  const heroName = getHeroName(hero.key, lang, db);
+  const imgSrc = fallbackStep === 0 ? localHeroIconUrl(hero.key) : heroPortraitCdnUrl(hero.key);
 
   return (
     <button
       type="button"
       className={`hero-slot-btn ${selected ? 'is-selected' : ''} ${isDead ? 'is-dead' : ''}`}
       onClick={onClick}
-      title={`${formatHeroName(hero.key)}${hero.playerName ? ` (${hero.playerName})` : ''}`}
+      title={`${heroName}${hero.playerName ? ` (${hero.playerName})` : ''}`}
     >
       <div className="hero-slot-img-wrap">
-        {!imgErr ? (
-          <img src={heroPortraitUrl(hero.key)} alt={hero.key} onError={() => setImgErr(true)} />
+        {fallbackStep < 2 ? (
+          <img
+            src={imgSrc}
+            alt={heroName}
+            onError={() => setFallbackStep((s) => (s === 0 ? 1 : 2))}
+          />
         ) : (
-          <span className="hero-slot-fallback">{hero.key.slice(0, 4)}</span>
+          <span className="hero-slot-fallback">{heroName.slice(0, 3)}</span>
         )}
         {entity?.lv ? <span className="hero-slot-lv">{entity.lv}</span> : null}
       </div>
+      <div className="hero-slot-name">{heroName}</div>
       <div className={`hero-slot-hp ${side}`}>
         <span style={{ width: `${hpPct}%` }} />
       </div>
@@ -71,6 +81,7 @@ export const TopBroadcastBar: React.FC<Props> = ({
   onOpenAssets,
   customAssetCount,
 }) => {
+  const db = useDotaI18n();
   const radiant = (manifest?.heroes ?? []).filter((h) => h.team === 2).slice(0, 5);
   const dire = (manifest?.heroes ?? []).filter((h) => h.team === 3).slice(0, 5);
 
@@ -96,7 +107,7 @@ export const TopBroadcastBar: React.FC<Props> = ({
       <div className="top-left-tools">
         <div className="brand-mark">
           <span className="brand-dot" aria-hidden="true" />
-          <h1>Dota 2 · 3D Replay</h1>
+          <h1>{lang === 'zh' ? 'Dota 2 · 3D 录像' : 'Dota 2 · 3D Replay'}</h1>
         </div>
         <button id="btn-open-library" type="button" className="hud-btn is-primary" onClick={onOpenLibrary}>
           <Download size={14} />
@@ -113,6 +124,8 @@ export const TopBroadcastBar: React.FC<Props> = ({
                 hero={h}
                 entity={entityMap.get(h.entityId)}
                 selected={selectedEntityId === h.entityId}
+                lang={lang}
+                db={db}
                 onClick={() => onSelectHero(h)}
               />
             ))}
@@ -139,6 +152,8 @@ export const TopBroadcastBar: React.FC<Props> = ({
                 hero={h}
                 entity={entityMap.get(h.entityId)}
                 selected={selectedEntityId === h.entityId}
+                lang={lang}
+                db={db}
                 onClick={() => onSelectHero(h)}
               />
             ))}

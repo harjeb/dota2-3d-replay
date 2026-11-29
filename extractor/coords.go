@@ -198,6 +198,27 @@ func normalizeDeg(deg float64) float64 {
 	return round1(r)
 }
 
+// ActivityFromNetworkActivity maps Source 2 m_NetworkActivity GameActivity_t codes
+// to compact 3D animation activity codes. Returns (0, false) for unmapped values.
+func ActivityFromNetworkActivity(netAct int32) (uint8, bool) {
+	switch netAct {
+	case 1500, 1501: // ACT_DOTA_IDLE, ACT_DOTA_IDLE_RARE
+		return ActivityIdle, true
+	case 1502: // ACT_DOTA_RUN
+		return ActivityMove, true
+	case 1503, 1504, 1505, 1666: // ACT_DOTA_ATTACK, ATTACK2, ATTACK_EVENT, ATTACK_STATUE
+		return ActivityAttack, true
+	case 1506: // ACT_DOTA_DIE
+		return ActivityDead, true
+	case 1510, 1511, 1512, 1513, 1514, 1515, // ACT_DOTA_CAST_ABILITY_1..6
+		1519, 1520, 1521, 1522, 1523, 1524, 1525, // ACT_DOTA_CHANNEL_ABILITY_1..6 / variants
+		1728: // ACT_DOTA_TELEPORT
+		return ActivityCast, true
+	default:
+		return ActivityIdle, false
+	}
+}
+
 // DecodeUnitStateFlags translates Source 2 m_nUnitState64 into compact Status bitmask.
 func DecodeUnitStateFlags(state64 uint64, isFlying bool) uint32 {
 	var flags uint32

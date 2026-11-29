@@ -94,12 +94,18 @@ type extractorState struct {
 	playerTeamBySlot  map[int32]int32
 
 	// Recent activity timestamps (raw gameTime) for animation hints
-	lastCastAt   map[string]float64
-	lastAttackAt map[string]float64
+	lastCastAt       map[string]float64
+	lastAttackAt     map[string]float64
+	lastCastAtByID   map[int32]float64
+	lastAttackAtByID map[int32]float64
 
 	// Active projectiles awaiting Destroy/Expire
 	linearProjs   map[int32]*activeProjectile
 	trackingProjs map[int32]*activeProjectile
+
+	// Active Source 2 particle effects (spell / item VFX) keyed by particle index
+	activeParticles   map[uint32]*activeParticle
+	finishedParticles []finishedParticle
 
 	// Buffered records before chunk writing
 	allFrames      []Frame
@@ -150,8 +156,11 @@ func newExtractorState(p *manta.Parser, outDir string, sampleHz, chunkSec int, m
 		playerTeamBySlot:  make(map[int32]int32, 16),
 		lastCastAt:        make(map[string]float64, 32),
 		lastAttackAt:      make(map[string]float64, 32),
+		lastCastAtByID:    make(map[int32]float64, 128),
+		lastAttackAtByID:  make(map[int32]float64, 128),
 		linearProjs:       make(map[int32]*activeProjectile, 64),
 		trackingProjs:     make(map[int32]*activeProjectile, 128),
+		activeParticles:   make(map[uint32]*activeParticle, 256),
 		goldByMinute:      make(map[int][2]int32, 120),
 	}
 }
@@ -254,6 +263,15 @@ func (st *extractorState) updateBounds(x, y, z float64) {
 func (st *extractorState) lookupCombatName(idx uint32) string {
 	if name, ok := st.parser.LookupStringByIndex("CombatLogNames", int32(idx)); ok {
 		return name
+	}
+	return ""
+}
+
+func (st *extractorState) lookupUnitName(e *manta.Entity) string {
+	if idx, ok := ReadInt32(e, "m_iUnitNameStringTableIndex"); ok && idx >= 0 {
+		if s, okStr := st.parser.LookupStringByIndex("UnitNames", idx); okStr && s != "" {
+			return s
+		}
 	}
 	return ""
 }
@@ -448,6 +466,9 @@ func (st *extractorState) registerCallbacks() {
 			Team:     team,
 			NameIdx:  st.strings.Intern("linear_projectile"),
 		}
+		if path, ok := LookupParticleName(m.GetParticleIndex()); ok && m.GetParticleIndex() != 0 {
+			ev.VpcfIdx = st.strings.Intern(path)
+		}
 		st.linearProjs[handle] = &activeProjectile{ev: ev}
 		return nil
 	})
@@ -466,7 +487,7 @@ func (st *extractorState) registerCallbacks() {
 	})
 
 	// Tracking projectiles (ranged attacks, Storm Hammer, Magic Missile, Tower shots, etc.)
-	recordTracking := func(handle int32, srcHandle, tgtHandle uint32, srcLoc, tgtLoc *dota.CMsgVector, speed int32, isAttack bool) {
+	recordTracking := func(handle int32, srcHandle, tgtHandle uint32, srcLoc, tgtLoc *dota.CMsgVector, speed int32, isAttack bool, particleHash int64) {
 		rawT := st.currentRawTime()
 		srcIdx := HandleToEntityIndex(uint64(srcHandle))
 		tgtIdx := HandleToEntityIndex(uint64(tgtHandle))
@@ -488,6 +509,9 @@ func (st *extractorState) registerCallbacks() {
 					st.lastAttackAt[normHeroKey(hName)] = rawT
 				}
 			}
+		}
+		if isAttack && srcIdx > 0 {
+			st.lastAttackAtByID[srcIdx] = rawT
 		}
 		if tgtLoc != nil {
 			tx, ty, tz = round1(float64(tgtLoc.GetX())), round1(float64(tgtLoc.GetY())), round1(float64(tgtLoc.GetZ()))
@@ -526,6 +550,11 @@ func (st *extractorState) registerCallbacks() {
 			Team:     team,
 			NameIdx:  st.strings.Intern(ternary(isAttack, "attack_projectile", "spell_projectile")),
 		}
+		if particleHash != 0 {
+			if path, ok := LookupParticleName(uint64(particleHash)); ok {
+				ev.VpcfIdx = st.strings.Intern(path)
+			}
+		}
 		if handle > 0 {
 			st.trackingProjs[handle] = &activeProjectile{ev: ev}
 		} else {
@@ -534,12 +563,12 @@ func (st *extractorState) registerCallbacks() {
 	}
 
 	p.Callbacks.OnCDOTAUserMsg_TE_Projectile(func(m *dota.CDOTAUserMsg_TE_Projectile) error {
-		recordTracking(m.GetHandle(), m.GetSource(), m.GetTarget(), nil, m.GetTargetLoc(), m.GetMoveSpeed(), m.GetIsAttack())
+		recordTracking(m.GetHandle(), m.GetSource(), m.GetTarget(), nil, m.GetTargetLoc(), m.GetMoveSpeed(), m.GetIsAttack(), m.GetParticleSystemHandle())
 		return nil
 	})
 
 	p.Callbacks.OnCDOTAUserMsg_TE_ProjectileLoc(func(m *dota.CDOTAUserMsg_TE_ProjectileLoc) error {
-		recordTracking(m.GetHandle(), m.GetSource(), m.GetTarget(), m.GetSourceLoc(), m.GetTargetLoc(), m.GetMoveSpeed(), m.GetIsAttack())
+		recordTracking(m.GetHandle(), m.GetSource(), m.GetTarget(), m.GetSourceLoc(), m.GetTargetLoc(), m.GetMoveSpeed(), m.GetIsAttack(), m.GetParticleSystemHandle())
 		return nil
 	})
 
@@ -647,6 +676,11 @@ func (st *extractorState) registerCallbacks() {
 				})
 			}
 
+		case dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_DAMAGE:
+			if m.GetIsAttackerHero() && !m.GetIsAttackerIllusion() && (inflictor == "" || inflictor == "dota_unknown") && attacker != "" {
+				st.lastAttackAt[normHeroKey(attacker)] = rawT
+			}
+
 		case dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_ABILITY:
 			if m.GetIsAttackerHero() && !m.GetIsAttackerIllusion() {
 				st.lastCastAt[normHeroKey(attacker)] = rawT
@@ -748,6 +782,8 @@ func (st *extractorState) registerCallbacks() {
 		st.sampleFrame(rawT)
 		return nil
 	})
+
+	st.registerParticleCallbacks(p)
 }
 
 func normHeroKey(name string) string {
@@ -954,6 +990,13 @@ func (st *extractorState) sampleFrame(rawT float64) {
 		if alive == 0 && kind != "H" && kind != "B" && kind != "K" {
 			continue
 		}
+		// Modern Dota pre-creates upcoming neutral/lane spawn waves as hidden units
+		// (m_bIsWaitingToSpawn). They are not on the map yet and must not be rendered.
+		if kind == "N" || kind == "C" || kind == "S" {
+			if waiting, okW := e.GetBool("m_bIsWaitingToSpawn"); okW && waiting {
+				continue
+			}
+		}
 
 		team, _ := ReadInt32(e, "m_iTeamNum")
 		hp, _ := ReadInt32(e, "m_iHealth")
@@ -972,21 +1015,39 @@ func (st *extractorState) sampleFrame(rawT float64) {
 
 		// Compute activity hint for 3D skeletal animations
 		act := ActivityIdle
+		netActMapped := false
 		if alive == 0 {
 			act = ActivityDead
 		} else {
-			if prev, hasPrev := st.prevPos[id]; hasPrev {
-				moved := math.Hypot(x-prev.x, y-prev.y)
-				if moved > 12.0 && moved < 900.0 {
-					act = ActivityMove
+			if rawNetAct, okNet := ReadInt32(e, "m_NetworkActivity"); okNet && rawNetAct > 0 {
+				if mapped, okMap := ActivityFromNetworkActivity(rawNetAct); okMap && mapped != ActivityDead {
+					act = mapped
+					netActMapped = true
 				}
 			}
-			if kind == "H" {
-				nk := normHeroKey(name)
-				if ct, okC := st.lastCastAt[nk]; okC && rawT-ct >= 0 && rawT-ct < 0.45 {
-					act = ActivityCast
-				} else if at, okA := st.lastAttackAt[nk]; okA && rawT-at >= 0 && rawT-at < 0.35 {
-					act = ActivityAttack
+			if !netActMapped || act == ActivityIdle {
+				if prev, hasPrev := st.prevPos[id]; hasPrev {
+					moved := math.Hypot(x-prev.x, y-prev.y)
+					if moved > 12.0 && moved < 900.0 {
+						act = ActivityMove
+					}
+				}
+			}
+			if kind == "H" || kind == "I" || kind == "C" || kind == "N" || kind == "S" {
+				if act != ActivityCast && act != ActivityAttack {
+					if kind == "H" {
+						nk := normHeroKey(name)
+						if ct, okC := st.lastCastAt[nk]; okC && rawT-ct >= 0 && rawT-ct < 0.50 {
+							act = ActivityCast
+						} else if at, okA := st.lastAttackAt[nk]; okA && rawT-at >= 0 && ((act != ActivityMove && rawT-at < 0.55) || rawT-at < 0.25) {
+							act = ActivityAttack
+						}
+					}
+					if act != ActivityCast && act != ActivityAttack {
+						if at, okA := st.lastAttackAtByID[id]; okA && rawT-at >= 0 && ((act != ActivityMove && rawT-at < 0.55) || rawT-at < 0.25) {
+							act = ActivityAttack
+						}
+					}
 				}
 			}
 		}
@@ -998,8 +1059,16 @@ func (st *extractorState) sampleFrame(rawT float64) {
 			if resolved := st.lookupEntityName(e); strings.HasPrefix(resolved, "npc_dota_hero_") {
 				entName = resolved
 			}
-		} else if kind == "B" || kind == "N" || kind == "C" || kind == "S" {
+		} else if kind == "B" {
 			if resolved := st.lookupEntityName(e); resolved != "" {
+				entName = resolved
+			} else if unitName := st.lookupUnitName(e); unitName != "" {
+				entName = unitName
+			}
+		} else if kind == "N" || kind == "C" || kind == "S" {
+			if unitName := st.lookupUnitName(e); unitName != "" {
+				entName = unitName
+			} else if resolved := st.lookupEntityName(e); resolved != "" {
 				entName = resolved
 			}
 		}
@@ -1070,10 +1139,21 @@ func (st *extractorState) finalizeAndWrite() (*Manifest, error) {
 		st.allProjectiles = append(st.allProjectiles, ap.ev)
 	}
 
+	// Particles must be labeled against raw-time ability events before the time shift
+	lastRawT := 0.0
+	if len(st.allFrames) > 0 {
+		lastRawT = st.allFrames[len(st.allFrames)-1].T
+	}
+	particles := st.finalizeParticles(lastRawT)
+
 	// Shift all timestamps to horn-relative match clock (t = rawT - gameStartTime)
 	shift := st.gameStartTime
 	if !st.hasGameStart && len(st.allFrames) > 0 {
 		shift = st.allFrames[0].T
+	}
+	for i := range particles {
+		particles[i].T0 = round1(particles[i].T0 - shift)
+		particles[i].T1 = round1(particles[i].T1 - shift)
 	}
 	for i := range st.allFrames {
 		st.allFrames[i].T = round1(st.allFrames[i].T - shift)
@@ -1135,6 +1215,7 @@ func (st *extractorState) finalizeAndWrite() (*Manifest, error) {
 				Events:      make([]SpatialEvent, 0),
 				Pings:       make([]PingEvent, 0),
 				Trees:       make([]TreeEvent, 0),
+				Particles:   make([]ParticleEvent, 0),
 			}
 			chunkMap[idx] = c
 		}
@@ -1160,6 +1241,13 @@ func (st *extractorState) finalizeAndWrite() (*Manifest, error) {
 	for _, tr := range st.allTrees {
 		c := getChunk(chunkIdxOf(tr.T))
 		c.Trees = append(c.Trees, tr)
+	}
+	for _, pe := range particles {
+		if pe.T1 < startT {
+			continue
+		}
+		c := getChunk(chunkIdxOf(pe.T0))
+		c.Particles = append(c.Particles, pe)
 	}
 
 	indices := make([]int, 0, len(chunkMap))
@@ -1261,6 +1349,7 @@ func (st *extractorState) finalizeAndWrite() (*Manifest, error) {
 			TotalFrames:          len(st.allFrames),
 			TotalEntitiesTracked: len(st.seenEnts),
 			ProjectileCount:      len(st.allProjectiles),
+			ParticleCount:        len(particles),
 			CombatEventCount:     len(st.allEvents),
 			PingCount:            len(st.allPings),
 			TreeEventCount:       len(st.allTrees),
@@ -1418,6 +1507,7 @@ func main() {
 		"chunks":      len(manifest.Chunks),
 		"entities":    manifest.Stats.TotalEntitiesTracked,
 		"projectiles": manifest.Stats.ProjectileCount,
+		"particles":   manifest.Stats.ParticleCount,
 		"events":      manifest.Stats.CombatEventCount,
 		"pings":       manifest.Stats.PingCount,
 		"trees":       manifest.Stats.TreeEventCount,

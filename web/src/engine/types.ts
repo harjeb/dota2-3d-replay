@@ -61,6 +61,7 @@ export interface ReplayStats {
   totalFrames: number;
   totalEntitiesTracked: number;
   projectileCount: number;
+  particleCount?: number;
   combatEventCount: number;
   pingCount: number;
   treeEventCount: number;
@@ -155,6 +156,8 @@ export interface ProjectileEvent {
   isAttack?: boolean;
   team?: number;
   nameIdx?: number;
+  /** stringTable index of the projectile's real Source 2 `.vpcf` particle system. */
+  vpcf?: number;
 }
 
 export interface SpatialEvent {
@@ -190,6 +193,28 @@ export interface TreeEvent {
   z: number;
 }
 
+/**
+ * One Source 2 particle effect instance (spell / item VFX).
+ * `h` = stringTable index of the particle type hash, `ab` = stringTable index of the
+ * correlated ability/item name (-1 when unknown). `cp` = [controlPoint, x, y, z],
+ * `ce` = [controlPoint, entityId] for control points that follow an entity.
+ */
+export interface ParticleEvent {
+  idx: number;
+  t0: number;
+  t1: number;
+  h: number;
+  ab: number;
+  own?: number;
+  tm?: number;
+  at: number;
+  ox?: number;
+  oy?: number;
+  oz?: number;
+  cp?: number[][];
+  ce?: number[][];
+}
+
 export interface ReplayChunk {
   index: number;
   from: number;
@@ -199,6 +224,7 @@ export interface ReplayChunk {
   events: SpatialEvent[];
   pings: PingEvent[];
   trees: TreeEvent[];
+  particles?: ParticleEvent[];
 }
 
 export interface MapTransformConfig {
@@ -254,6 +280,7 @@ export interface SceneLayers {
   wards: boolean;
   visionRings: boolean;
   projectiles: boolean;
+  spells: boolean;
   trails: boolean;
   nameplates: boolean;
   grid: boolean;
@@ -272,6 +299,23 @@ export interface InterpolatedProjectile {
   team: number;
   progress: number;
   name: string;
+  srcName?: string;
+  /** Real Source 2 `.vpcf` path for this projectile (when resolved from the replay). */
+  vpcf?: string;
+  srcId?: number;
+  tgtId?: number;
+  /** Launch position (Dota world units). */
+  sx: number;
+  sy: number;
+  sz: number;
+  /** Current destination (live target position for tracking projectiles). */
+  tx: number;
+  ty: number;
+  tz: number;
+  vx?: number;
+  vy?: number;
+  speed?: number;
+  tStart: number;
 }
 
 export interface InterpolatedState {
@@ -283,6 +327,7 @@ export interface InterpolatedState {
   entities: EntityFrame[];
   entityMap: Map<number, EntityFrame>;
   projectiles: InterpolatedProjectile[];
+  activeParticles: ParticleEvent[];
   activeEvents: Array<SpatialEvent & { age: number }>;
   activePings: Array<PingEvent & { age: number }>;
   cutTrees: TreeEvent[];
@@ -292,6 +337,7 @@ export interface ProjectedPlate {
   id: number;
   k: string;
   name: string;
+  rawName: string;
   team: number;
   screenX: number;
   screenY: number;

@@ -1,7 +1,8 @@
 import { Eye, Pause, Play, RotateCcw, SkipBack, SkipForward, Video } from 'lucide-react';
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { formatClock } from '../api/client';
 import type { CameraPreset, ReplayManifest, SceneLayers, VisionMode } from '../engine/types';
+import { formatTimelineMarker, useDotaI18n } from '../i18n/dotaI18n';
 
 interface Props {
   lang: 'zh' | 'en';
@@ -40,15 +41,34 @@ export const TransportBar: React.FC<Props> = ({
   onCameraPreset,
   onToggleLayer,
 }) => {
+  const db = useDotaI18n();
+  const barRef = useRef<HTMLElement>(null);
   const start = manifest?.startTime ?? 0;
   const end = manifest?.endTime ?? 180;
   const span = Math.max(1, end - start);
 
+  // Dynamically sync --transport-h on .replay-shell so minimap/HUD/feed never overlap even if controls wrap
+  useEffect(() => {
+    const el = barRef.current;
+    if (!el) return undefined;
+    const shell = el.closest('.replay-shell') as HTMLElement | null;
+    if (!shell) return undefined;
+    const sync = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 0) shell.style.setProperty('--transport-h', `${h}px`);
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const layerItems: Array<{ key: keyof SceneLayers; zh: string; en: string }> = [
-    { key: 'creeps', zh: '兵线/野怪', en: 'Creeps' },
+    { key: 'creeps', zh: '兵线', en: 'Creeps' },
     { key: 'wards', zh: '眼位', en: 'Wards' },
     { key: 'visionRings', zh: '视野圈', en: 'Rings' },
     { key: 'projectiles', zh: '弹道', en: 'Proj' },
+    { key: 'spells', zh: '特效', en: 'Spells' },
     { key: 'trails', zh: '轨迹', en: 'Trails' },
     { key: 'nameplates', zh: '血条', en: 'Bars' },
     { key: 'trees', zh: '树木', en: 'Trees' },
@@ -56,7 +76,7 @@ export const TransportBar: React.FC<Props> = ({
   ];
 
   return (
-    <section className="transport-bar hud-panel" aria-label="Playback timeline and controls">
+    <section ref={barRef} className="transport-bar hud-panel" aria-label="Playback timeline and controls">
       <div className="scrubber-wrap">
         <div className="scrubber-markers">
           {(manifest?.timeline ?? []).map((m, idx) => {
@@ -73,7 +93,7 @@ export const TransportBar: React.FC<Props> = ({
                 key={`${m.t}-${idx}`}
                 className={`scrubber-pin ${cls}`}
                 style={{ left: `${pct}%` }}
-                title={`${formatClock(m.t)} · ${m.label}`}
+                title={`${formatClock(m.t)} · ${formatTimelineMarker(m, lang, db)}`}
               />
             );
           })}
@@ -149,35 +169,38 @@ export const TransportBar: React.FC<Props> = ({
               type="button"
               className={visionMode === 'all' ? 'is-active' : ''}
               onClick={() => onVisionChange('all')}
+              title={lang === 'zh' ? '全图视野' : 'All Vision'}
             >
-              {lang === 'zh' ? '全图视野' : 'All Vision'}
+              {lang === 'zh' ? '全图' : 'All'}
             </button>
             <button
               type="button"
               className={visionMode === 'radiant' ? 'is-active radiant' : ''}
               onClick={() => onVisionChange('radiant')}
+              title={lang === 'zh' ? '天辉视野迷雾' : 'Radiant Fog of War'}
             >
-              {lang === 'zh' ? '天辉迷雾' : 'Radiant'}
+              {lang === 'zh' ? '天辉' : 'Radiant'}
             </button>
             <button
               type="button"
               className={visionMode === 'dire' ? 'is-active dire' : ''}
               onClick={() => onVisionChange('dire')}
+              title={lang === 'zh' ? '夜魇视野迷雾' : 'Dire Fog of War'}
             >
-              {lang === 'zh' ? '夜魇迷雾' : 'Dire'}
+              {lang === 'zh' ? '夜魇' : 'Dire'}
             </button>
           </div>
 
-          <Video size={13} color="#9aa7b8" style={{ marginLeft: 4 }} />
+          <Video size={13} color="#9aa7b8" style={{ marginLeft: 2 }} />
           <div className="segmented" aria-label="Camera presets">
             <button type="button" onClick={() => onCameraPreset('dota')}>
-              {lang === 'zh' ? '经典视角' : 'Dota'}
+              {lang === 'zh' ? '经典' : 'Dota'}
             </button>
             <button type="button" onClick={() => onCameraPreset('cinematic')}>
-              {lang === 'zh' ? '低空特写' : 'Cinematic'}
+              {lang === 'zh' ? '特写' : 'Cinematic'}
             </button>
             <button type="button" onClick={() => onCameraPreset('topdown')}>
-              {lang === 'zh' ? '全图俯视' : 'Top'}
+              {lang === 'zh' ? '俯视' : 'Top'}
             </button>
           </div>
           <button

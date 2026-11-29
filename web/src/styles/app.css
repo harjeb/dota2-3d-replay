@@ -182,6 +182,22 @@ select {
   border-color: rgba(125, 211, 252, 0.4);
 }
 
+.status-tag.silence {
+  color: #d8b4fe;
+  border-color: rgba(192, 132, 252, 0.45);
+}
+
+.status-tag.root {
+  color: #86efac;
+  border-color: rgba(134, 239, 172, 0.45);
+}
+
+.status-tag.dead {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.5);
+  background: rgba(127, 29, 29, 0.65);
+}
+
 /* HUD Chrome Base */
 .hud-panel {
   background: var(--bg-surface);
@@ -237,6 +253,7 @@ select {
   font-weight: 700;
   letter-spacing: 0.02em;
   color: var(--text-primary);
+  white-space: nowrap;
 }
 
 .brand-dot {
@@ -260,6 +277,7 @@ select {
   color: var(--text-primary);
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
 }
@@ -312,8 +330,8 @@ select {
 
 .hero-slot-btn {
   position: relative;
-  width: 52px;
-  padding: 3px 3px 4px;
+  width: 54px;
+  padding: 3px 3px 3px;
   border: 1px solid transparent;
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.03);
@@ -322,6 +340,22 @@ select {
   flex-direction: column;
   gap: 2px;
   transition: border-color 120ms ease, background 120ms ease, opacity 120ms ease;
+}
+
+.hero-slot-name {
+  font-size: 9.5px;
+  line-height: 1.15;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+  opacity: 0.9;
+}
+
+.hero-slot-btn.is-selected .hero-slot-name {
+  color: var(--gold-bright);
+  font-weight: 600;
 }
 
 .hero-slot-btn:hover {
@@ -471,7 +505,7 @@ select {
 .minimap-wrap {
   position: absolute;
   left: 14px;
-  bottom: 94px;
+  bottom: calc(var(--transport-h, 76px) + 22px);
   z-index: 20;
   border-radius: var(--radius-md);
   padding: 6px;
@@ -499,164 +533,809 @@ select {
   background: #0a0f16;
 }
 
-/* Selected Unit Spectator Panel (Bottom-Center above transport) */
+/* ============================================================
+   Dota 2 Authentic Bottom Hero HUD & Unit Inspector
+   ============================================================ */
 .unit-inspector {
   position: absolute;
   left: 50%;
-  bottom: 94px;
+  bottom: calc(var(--transport-h, 76px) + 22px);
   transform: translateX(-50%);
-  z-index: 20;
-  min-width: 520px;
-  max-width: min(680px, calc(100vw - 480px));
-  border-radius: var(--radius-md);
+  z-index: 22;
+  border-radius: 8px;
+  overflow: visible;
+}
+
+.unit-inspector-compact {
+  min-width: 340px;
+  max-width: 480px;
   padding: 10px 14px;
   display: flex;
-  align-items: center;
-  gap: 14px;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.unit-id-col {
+.dota-compact-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dota-compact-meta {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.dota-unit-kind {
+  font-size: 10px;
+  color: var(--text-secondary);
+  padding: 0 5px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-subtle);
+}
+
+/* Full Dota 2 Hero Bottom HUD */
+.dota-hud {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  padding: 8px 11px 8px 10px;
+  background: linear-gradient(180deg, rgba(22, 27, 36, 0.95) 0%, rgba(11, 15, 21, 0.97) 100%);
+  border: 1px solid rgba(204, 163, 86, 0.28);
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.65);
+  max-width: min(760px, calc(100vw - 492px));
+}
+
+.dota-hud.is-radiant {
+  border-top: 2px solid rgba(66, 184, 116, 0.75);
+}
+
+.dota-hud.is-dire {
+  border-top: 2px solid rgba(218, 82, 69, 0.8);
+}
+
+/* 1. Left Hero Portrait & Telemetry */
+.dota-portrait-col {
+  width: 176px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 5px;
+  padding-right: 10px;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.dota-portrait-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.dota-portrait-frame {
+  position: relative;
+  width: 68px;
+  height: 48px;
+  border-radius: 4px;
+  background: #0d1219;
+  border: 1.5px solid var(--border-strong);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.65), inset 0 0 0 1px rgba(0, 0, 0, 0.5);
+  overflow: visible;
+  flex-shrink: 0;
+}
+
+.dota-portrait-frame.radiant {
+  border-color: var(--radiant);
+}
+
+.dota-portrait-frame.dire {
+  border-color: var(--dire);
+}
+
+.dota-portrait-frame.is-dead img {
+  filter: grayscale(0.85) brightness(0.55);
+}
+
+.dota-portrait-frame > img:first-child {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 2.5px;
+  display: block;
+}
+
+.dota-portrait-fallback {
+  width: 100%;
+  height: 100%;
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-width: 148px;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--gold-bright);
 }
 
-.unit-avatar {
-  width: 44px;
-  height: 44px;
-  border-radius: 6px;
-  border: 1px solid var(--border-strong);
-  background: #141a24;
+.dota-attr-badge {
+  position: absolute;
+  left: -5px;
+  top: -5px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #0b0f15;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+  padding: 1px;
+}
+
+.dota-lv-badge {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  min-width: 21px;
+  height: 21px;
+  padding: 0 3px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #2b2418 0%, #0d1016 75%);
+  border: 1.5px solid var(--gold);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #ffe394;
+}
+
+.dota-hero-id {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dota-hero-name-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dota-hero-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #f4f7fb;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dota-side-pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  line-height: 1.45;
+}
+
+.dota-side-pill.radiant {
+  background: rgba(66, 184, 116, 0.18);
+  color: #6ce09d;
+  border: 1px solid rgba(66, 184, 116, 0.35);
+}
+
+.dota-side-pill.dire {
+  background: rgba(218, 82, 69, 0.18);
+  color: #f28277;
+  border: 1px solid rgba(218, 82, 69, 0.35);
+}
+
+.dota-side-pill.neutral {
+  background: rgba(199, 154, 75, 0.16);
+  color: var(--gold-bright);
+  border: 1px solid rgba(199, 154, 75, 0.35);
+}
+
+.dota-player-name {
+  font-size: 10px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dota-hud-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.dota-hud-actions .layer-pill {
+  padding: 2px 6px;
+  font-size: 10px;
+  line-height: 1.3;
+}
+
+.dota-close-btn {
+  padding: 2px 5px !important;
+}
+
+.dota-telemetry-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.dota-telemetry-row strong {
+  color: var(--text-primary);
+}
+
+.dota-nw-val {
+  color: #f4cd68;
+  font-weight: 700;
+}
+
+.dota-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+/* 2. Center Dota 2 Ability Bar + Stacked HP/MP Bars */
+.dota-center-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.dota-abilities-strip {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 5px;
+}
+
+/* Innate Passive Badge */
+.dota-innate-slot {
+  position: relative;
+  width: 34px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding-top: 5px;
+  cursor: default;
+  flex-shrink: 0;
+}
+
+.dota-innate-ring {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  padding: 2px;
+  background: radial-gradient(circle, rgba(212, 166, 75, 0.25) 0%, rgba(12, 16, 22, 0.96) 80%);
+  border: 1.5px solid rgba(204, 163, 86, 0.6);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6), inset 0 0 6px rgba(242, 198, 96, 0.2);
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
 }
 
-.unit-avatar img {
+.dota-innate-img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  border-radius: 50%;
+  display: block;
 }
 
-.unit-avatar.radiant {
-  border-color: var(--radiant);
+.dota-innate-label {
+  font-size: 9px;
+  color: var(--gold-bright);
+  opacity: 0.85;
+  white-space: nowrap;
 }
 
-.unit-avatar.dire {
-  border-color: var(--dire);
+/* Individual Ability Slot */
+.dota-ab-slot {
+  position: relative;
+  width: 50px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  cursor: default;
+  flex-shrink: 0;
 }
 
-.unit-name {
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text-primary);
-  text-transform: capitalize;
+.dota-ab-icon-box {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  border-radius: 3px;
+  background: #0c1017;
+  border: 1.5px solid #2e3847;
+  box-shadow:
+    0 3px 8px rgba(0, 0, 0, 0.7),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+  transition: border-color 120ms ease, transform 120ms ease;
 }
 
-.unit-sub {
+.dota-ab-slot:hover .dota-ab-icon-box {
+  border-color: var(--gold-bright);
+  transform: translateY(-1px);
+}
+
+.dota-ab-slot.is-ult .dota-ab-icon-box {
+  border-color: rgba(218, 169, 76, 0.72);
+  box-shadow:
+    0 3px 10px rgba(0, 0, 0, 0.78),
+    0 0 8px rgba(218, 169, 76, 0.18),
+    inset 0 1px 0 rgba(255, 230, 150, 0.28);
+}
+
+.dota-ab-slot.is-shard .dota-ab-icon-box {
+  border-color: rgba(74, 179, 240, 0.7);
+}
+
+.dota-ab-slot.is-unlearned .dota-ab-img {
+  filter: grayscale(0.95) brightness(0.42);
+}
+
+.dota-ab-slot.is-unlearned .dota-ab-icon-box {
+  border-color: #202732;
+}
+
+.dota-ab-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.dota-ab-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   font-size: 11px;
+  font-weight: 700;
   color: var(--text-secondary);
 }
 
-.unit-mid-col {
+.dota-ab-hotkey {
+  position: absolute;
+  left: 1px;
+  top: 1px;
+  padding: 0 3px;
+  min-width: 13px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 13px;
+  color: #dce4ee;
+  background: rgba(8, 11, 16, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 2px;
+  text-shadow: 0 1px 1px #000;
+}
+
+.dota-ab-passive-dot {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: rgba(204, 163, 86, 0.75);
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.9);
+}
+
+.dota-ab-mana {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  padding: 0 4px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 13px;
+  color: #ffffff;
+  background: linear-gradient(180deg, #2b7ce5 0%, #154e9c 100%);
+  border-top-left-radius: 3px;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  box-shadow: -1px -1px 3px rgba(0, 0, 0, 0.6);
+}
+
+.dota-ab-cd-mask {
+  position: absolute;
+  inset: 0;
+  background: rgba(6, 10, 16, 0.74);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 800;
+  color: #ffffff;
+  text-shadow: 0 1px 4px #000;
+}
+
+/* Golden Dota 2 Skill Level Pips */
+.dota-ab-pips {
+  width: 46px;
+  height: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.dota-ab-pip {
   flex: 1;
+  max-width: 12px;
+  height: 5px;
+  border-radius: 1.5px;
+  background: #171d26;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+
+.dota-ab-pips.is-ult .dota-ab-pip {
+  max-width: 14px;
+}
+
+.dota-ab-pip.is-lit {
+  background: linear-gradient(180deg, #ffe998 0%, #e6b43e 55%, #b37a18 100%);
+  border-color: #fff0b8;
+  box-shadow: 0 0 5px rgba(244, 198, 79, 0.7);
+}
+
+.dota-ab-name {
+  width: 52px;
+  font-size: 9.5px;
+  line-height: 1.15;
+  color: #cfd8e3;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dota-ab-slot.is-unlearned .dota-ab-name {
+  color: var(--text-muted);
+}
+
+.dota-ab-slot.is-ult .dota-ab-name {
+  color: var(--gold-bright);
+}
+
+/* Stacked Dota 2 Green HP & Blue MP Bars */
+.dota-bars-stack {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 3px;
 }
 
-.unit-vitals {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-
-.vital-bar {
+.dota-bar {
   position: relative;
-  height: 18px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.08);
+  border-radius: 3px;
+  background: #0a0f15;
+  border: 1px solid rgba(0, 0, 0, 0.88);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.85);
   overflow: hidden;
 }
 
-.vital-bar-fill {
+.dota-bar-hp {
+  height: 17px;
+}
+
+.dota-bar-mp {
+  height: 14px;
+}
+
+.dota-bar-fill {
   height: 100%;
   transition: width 80ms linear;
 }
 
-.vital-bar-fill.hp {
-  background: linear-gradient(90deg, #2d8a55, #42b874);
+.dota-bar-fill.is-hp {
+  background: linear-gradient(180deg, #54d16c 0%, #2c9b46 55%, #1d7030 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
-.vital-bar-fill.hp-dire {
-  background: linear-gradient(90deg, #9d3228, #da5245);
+.dota-bar-fill.is-mp {
+  background: linear-gradient(180deg, #4f9bf5 0%, #2468c7 55%, #16488f 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
 }
 
-.vital-bar-fill.mp {
-  background: linear-gradient(90deg, #225ca8, #3c8ce7);
-}
-
-.vital-bar-text {
+.dota-bar-text {
   position: absolute;
   inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95), 0 0 4px rgba(0, 0, 0, 0.85);
 }
 
-.unit-meta-row {
+.dota-bar-mp .dota-bar-text {
+  font-size: 9.5px;
+}
+
+/* 3. Right Dota 2 Item Grid (3x2 + 3 Backpack + TP/Neutral) */
+.dota-items-col {
+  flex-shrink: 0;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  font-size: 11px;
-  color: var(--text-secondary);
+  align-items: stretch;
+  gap: 6px;
+  padding-left: 10px;
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.coord-chip {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--gold-bright);
-  background: rgba(204, 163, 86, 0.1);
-  border: 1px solid rgba(204, 163, 86, 0.25);
-  border-radius: 4px;
-  padding: 1px 6px;
-}
-
-.unit-abilities,
-.unit-items {
+.dota-inv-main {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  justify-content: center;
   gap: 4px;
 }
 
-.mini-chip {
-  font-size: 10px;
-  padding: 2px 6px;
-  border-radius: 3px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-primary);
+.dota-inv-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 42px);
+  grid-template-rows: repeat(2, 31px);
+  gap: 3px;
 }
 
-.mini-chip.on-cd {
-  border-color: rgba(60, 140, 231, 0.45);
-  color: #8cc4ff;
+.dota-backpack-row {
+  display: grid;
+  grid-template-columns: repeat(3, 42px);
+  gap: 3px;
+  padding-top: 3px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.dota-inv-side {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+.dota-item-slot {
+  position: relative;
+  background: linear-gradient(180deg, #10151e 0%, #090d13 100%);
+  border: 1px solid #26303d;
+  border-radius: 3px;
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.85);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+}
+
+.dota-item-slot.has-item:hover {
+  border-color: var(--gold-bright);
+  z-index: 5;
+}
+
+.dota-item-slot.is-main {
+  width: 42px;
+  height: 31px;
+}
+
+.dota-item-slot.is-backpack {
+  width: 42px;
+  height: 21px;
+  opacity: 0.72;
+}
+
+.dota-item-slot.is-backpack .dota-item-img {
+  filter: saturate(0.45) brightness(0.8);
+}
+
+.dota-item-slot.is-backpack:hover {
+  opacity: 1;
+}
+
+.dota-item-slot.is-tp {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border-color: rgba(76, 163, 232, 0.55);
+  overflow: visible;
+}
+
+.dota-item-slot.is-tp .dota-item-img {
+  border-radius: 50%;
+}
+
+.dota-item-slot.is-neutral {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border-color: rgba(204, 163, 86, 0.65);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.85), 0 0 6px rgba(204, 163, 86, 0.18);
+  overflow: visible;
+}
+
+.dota-item-slot.is-neutral .dota-item-img {
+  border-radius: 50%;
+}
+
+.dota-item-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 2px;
+  display: block;
+}
+
+.dota-item-fallback {
+  font-size: 9px;
+  color: var(--text-secondary);
+}
+
+.dota-item-empty-lbl {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  opacity: 0.7;
+}
+
+/* Rich Floating Tooltips (Upward, Never Clipped) */
+.dota-tooltip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%) translateY(4px);
+  width: 248px;
+  padding: 9px 11px;
+  border-radius: 6px;
+  background: rgba(10, 14, 21, 0.97);
+  border: 1px solid rgba(204, 163, 86, 0.5);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 110ms ease, transform 110ms ease;
+  z-index: 80;
+  text-align: left;
+  white-space: normal;
+}
+
+.dota-tooltip-right {
+  left: auto;
+  right: 0;
+  transform: translateY(4px);
+}
+
+.dota-ab-slot:hover .dota-tooltip,
+.dota-innate-slot:hover .dota-tooltip,
+.dota-item-slot.has-item:hover .dota-tooltip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+}
+
+.dota-item-slot.has-item:hover .dota-tooltip-right {
+  transform: translateY(0);
+}
+
+.dota-tt-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 5px;
+  margin-bottom: 5px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.dota-tt-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f6f8fb;
+  line-height: 1.25;
+}
+
+.dota-tt-sub {
+  font-size: 10px;
+  color: var(--text-secondary);
+  margin-top: 1px;
+}
+
+.dota-tt-badge {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.dota-tt-badge.is-ult,
+.dota-tt-badge.is-innate {
+  background: rgba(204, 163, 86, 0.18);
+  color: var(--gold-bright);
+  border: 1px solid rgba(204, 163, 86, 0.4);
+}
+
+.dota-tt-gold {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: #f4cd68;
+  white-space: nowrap;
+}
+
+.dota-tt-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  margin-bottom: 5px;
+}
+
+.dota-tt-lv {
+  color: var(--gold-bright);
+  font-weight: 700;
+}
+
+.dota-tt-mana {
+  color: #6ab5ff;
+}
+
+.dota-tt-cd {
+  color: #cbd5e1;
+}
+
+.dota-tt-desc {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #b8c4d4;
 }
 
 /* Collapsible Right Combat / Event Feed */
 .event-feed {
   position: absolute;
   right: 14px;
-  top: 66px;
-  bottom: 94px;
+  top: 68px;
+  bottom: calc(var(--transport-h, 76px) + 22px);
   width: 248px;
   z-index: 18;
   border-radius: var(--radius-md);
@@ -734,10 +1413,10 @@ select {
   bottom: 12px;
   z-index: 25;
   border-radius: var(--radius-md);
-  padding: 10px 14px;
+  padding: 8px 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .scrubber-wrap {
@@ -790,22 +1469,22 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .control-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: 6px;
   border: 1px solid var(--border-subtle);
   background: rgba(255, 255, 255, 0.04);
@@ -835,7 +1514,7 @@ select {
 .segmented button {
   border: none;
   background: transparent;
-  padding: 5px 9px;
+  padding: 4px 7px;
   font-size: 11px;
   font-weight: 500;
   color: var(--text-secondary);
@@ -871,7 +1550,7 @@ select {
   border: 1px solid var(--border-subtle);
   background: rgba(255, 255, 255, 0.03);
   border-radius: 5px;
-  padding: 4px 8px;
+  padding: 3px 6.5px;
   font-size: 11px;
   color: var(--text-secondary);
   cursor: pointer;
@@ -1117,9 +1796,13 @@ select {
 .camera-hint {
   position: absolute;
   left: 14px;
-  top: 56px;
+  top: 52px;
+  max-width: calc(50vw - 404px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   z-index: 15;
-  padding: 4px 8px;
+  padding: 3px 8px;
   border-radius: 5px;
   background: rgba(8, 11, 16, 0.65);
   border: 1px solid var(--border-subtle);
@@ -1128,13 +1811,61 @@ select {
   pointer-events: none;
 }
 
+@media (max-width: 1320px) {
+  .dota-hud {
+    gap: 8px;
+    padding: 7px 9px;
+  }
+  .dota-portrait-col {
+    width: 162px;
+    padding-right: 8px;
+  }
+  .dota-portrait-frame {
+    width: 58px;
+    height: 42px;
+  }
+  .dota-ab-slot {
+    width: 44px;
+  }
+  .dota-ab-icon-box {
+    width: 41px;
+    height: 41px;
+  }
+  .dota-ab-pips {
+    width: 41px;
+  }
+  .dota-ab-name {
+    width: 46px;
+  }
+  .dota-inv-grid {
+    grid-template-columns: repeat(3, 38px);
+    grid-template-rows: repeat(2, 28px);
+  }
+  .dota-backpack-row {
+    grid-template-columns: repeat(3, 38px);
+  }
+  .dota-item-slot.is-main {
+    width: 38px;
+    height: 28px;
+  }
+  .dota-item-slot.is-backpack {
+    width: 38px;
+    height: 19px;
+  }
+  .dota-item-slot.is-tp,
+  .dota-item-slot.is-neutral {
+    width: 30px;
+    height: 30px;
+  }
+}
+
 @media (max-width: 1120px) {
   .event-feed {
     display: none;
   }
-  .unit-inspector {
-    min-width: 340px;
-    max-width: calc(100vw - 260px);
+  .unit-inspector,
+  .dota-hud {
+    max-width: calc(100vw - 258px);
     left: auto;
     right: 14px;
     transform: none;
@@ -1146,11 +1877,16 @@ select {
     display: none;
   }
   .hero-slot-btn {
-    width: 38px;
+    width: 40px;
   }
-  .unit-inspector {
+  .hero-slot-name {
+    display: none;
+  }
+  .unit-inspector,
+  .dota-hud {
     left: 14px;
     right: 14px;
     max-width: none;
+    flex-wrap: wrap;
   }
 }

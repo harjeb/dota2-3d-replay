@@ -16,6 +16,7 @@ export interface BoundInstance {
   mixer: THREE.AnimationMixer | null;
   clips: Partial<Record<'idle' | 'move' | 'attack' | 'cast' | 'death', THREE.AnimationAction>>;
   currentAction: string | null;
+  actionStartedAt?: number;
   spec: ModelAssetSpec;
   isCustom: boolean;
 }
@@ -201,43 +202,116 @@ export class AssetManager {
       name: 'DOTA_multiblend',
       afterRoot: async (gltf) => {
         const mats = new Set<THREE.MeshStandardMaterial>();
+        const additiveReplacement = new Map<THREE.Material, THREE.MeshBasicMaterial>();
         gltf.scene.traverse((obj) => {
           const mesh = obj as THREE.Mesh;
           if (!mesh.isMesh) return;
           const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-          for (const m of list) {
-            if (m && (m as THREE.MeshStandardMaterial).isMeshStandardMaterial && m.userData?.dotaMultiblend) {
+          let replaced = false;
+          const nextList = list.map((m) => {
+            if (!m) return m;
+            if (m.userData?.dotaAdditive) {
+              let basic = additiveReplacement.get(m);
+              if (!basic) {
+                const std = m as THREE.MeshStandardMaterial;
+                basic = new THREE.MeshBasicMaterial({
+                  name: m.name,
+                  map: std.map ?? null,
+                  color: std.color ? std.color.clone() : new THREE.Color(0xffffff),
+                  transparent: true,
+                  opacity: typeof m.userData.dotaOpacity === 'number' ? m.userData.dotaOpacity : 0.7,
+                  blending: THREE.AdditiveBlending,
+                  depthWrite: false,
+                  side: THREE.DoubleSide,
+                  toneMapped: false,
+                });
+                additiveReplacement.set(m, basic);
+              }
+              replaced = true;
+              return basic;
+            }
+            if (m.userData?.dotaDecal) {
+              m.depthWrite = false;
+              m.polygonOffset = true;
+              m.polygonOffsetFactor = -1;
+              m.polygonOffsetUnits = -1;
+            }
+            if ((m as THREE.MeshStandardMaterial).isMeshStandardMaterial && m.userData?.dotaMultiblend) {
               mats.add(m as THREE.MeshStandardMaterial);
             }
+            return m;
+          });
+          if (replaced) {
+            mesh.material = Array.isArray(mesh.material) ? nextList : nextList[0];
           }
         });
-        if (mats.size === 0) return;
+        if (mats.size > 0) {
+          const loadTex = async (idx: number | null | undefined): Promise<THREE.Texture | null> => {
+            if (typeof idx !== 'number') return null;
+            try {
+              const t = (await parser.getDependency('texture', idx)) as THREE.Texture;
+              t.colorSpace = THREE.SRGBColorSpace;
+              t.wrapS = THREE.RepeatWrapping;
+              t.wrapT = THREE.RepeatWrapping;
+              t.needsUpdate = true;
+              return t;
+            } catch {
+              return null;
+            }
+          };
 
-        const loadTex = async (idx: number | null | undefined): Promise<THREE.Texture | null> => {
-          if (typeof idx !== 'number') return null;
-          try {
-            const t = (await parser.getDependency('texture', idx)) as THREE.Texture;
-            t.colorSpace = THREE.SRGBColorSpace;
-            t.wrapS = THREE.RepeatWrapping;
-            t.wrapT = THREE.RepeatWrapping;
-            t.needsUpdate = true;
-            return t;
-          } catch {
-            return null;
+          await Promise.all(
+            [...mats].map(async (m) => {
+              const meta = m.userData.dotaMultiblend as DotaMultiblendMeta;
+              const [t1, t2, t3] = await Promise.all([
+                loadTex(meta.tex1),
+                loadTex(meta.tex2),
+                loadTex(meta.tex3),
+              ]);
+              applyDotaMultiblendShader(m, t1, t2, t3, meta);
+            }),
+          );
+        }
+
+        // Hydrate GPU-instanced static map props stored via extras.dotaInstanceAccessor (MAT4)
+        const instTargets: Array<{ mesh: THREE.Mesh; accIdx: number }> = [];
+        gltf.scene.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          const accIdx = mesh.userData?.dotaInstanceAccessor ?? mesh.parent?.userData?.dotaInstanceAccessor;
+          if (typeof accIdx === 'number') {
+            instTargets.push({ mesh, accIdx });
           }
-        };
-
-        await Promise.all(
-          [...mats].map(async (m) => {
-            const meta = m.userData.dotaMultiblend as DotaMultiblendMeta;
-            const [t1, t2, t3] = await Promise.all([
-              loadTex(meta.tex1),
-              loadTex(meta.tex2),
-              loadTex(meta.tex3),
-            ]);
-            applyDotaMultiblendShader(m, t1, t2, t3, meta);
-          }),
-        );
+        });
+        if (instTargets.length > 0) {
+          const m4 = new THREE.Matrix4();
+          await Promise.all(
+            instTargets.map(async ({ mesh, accIdx }) => {
+              const parent = mesh.parent;
+              if (!parent) return;
+              try {
+                const attr = (await parser.getDependency('accessor', accIdx)) as THREE.BufferAttribute;
+                const arr = attr.array as Float32Array;
+                const count = Math.floor(arr.length / 16);
+                if (count <= 0) return;
+                const inst = new THREE.InstancedMesh(mesh.geometry, mesh.material, count);
+                inst.name = mesh.name;
+                inst.receiveShadow = true;
+                inst.castShadow = false;
+                inst.frustumCulled = false;
+                for (let i = 0; i < count; i++) {
+                  m4.fromArray(arr, i * 16);
+                  inst.setMatrixAt(i, m4);
+                }
+                inst.instanceMatrix.needsUpdate = true;
+                parent.add(inst);
+                parent.remove(mesh);
+              } catch {
+                // Keep prototype mesh if accessor failed
+              }
+            }),
+          );
+        }
       },
     }));
     this.texLoader = new THREE.TextureLoader();
@@ -450,6 +524,7 @@ export class AssetManager {
         mixer,
         clips,
         currentAction: null,
+        actionStartedAt: 0,
         spec: entry.spec,
         isCustom: true,
       };
@@ -470,15 +545,29 @@ export class AssetManager {
             : activityCode === 1
               ? 'move'
               : 'idle';
-    const nextAction = inst.clips[desired] ?? inst.clips.idle;
+    // Track the resolved clip key so fallback idle can be reused and faded out correctly.
+    const resolved = inst.clips[desired] ? desired : 'idle';
+    const nextAction = inst.clips[resolved];
     if (!nextAction) return;
-    if (inst.currentAction === desired) return;
-    const prev = inst.currentAction ? inst.clips[inst.currentAction as keyof typeof inst.clips] : null;
-    nextAction.reset().fadeIn(0.15).play();
-    if (prev && prev !== nextAction) {
-      prev.fadeOut(0.15);
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    // Let a triggered attack swing finish briefly before dropping back to idle.
+    if (
+      inst.currentAction === 'attack' &&
+      resolved === 'idle' &&
+      now - (inst.actionStartedAt ?? 0) < 350
+    ) {
+      return;
     }
-    inst.currentAction = desired;
+    if (inst.currentAction === resolved) return;
+    const prev = inst.currentAction ? inst.clips[inst.currentAction as keyof typeof inst.clips] : null;
+    const fadeSec = resolved === 'attack' || resolved === 'cast' ? 0.07 : 0.15;
+    // Different clip keys can also refer to the same AnimationAction.
+    if (prev !== nextAction) {
+      nextAction.reset().fadeIn(fadeSec).play();
+      prev?.fadeOut(fadeSec);
+    }
+    inst.currentAction = resolved;
+    inst.actionStartedAt = now;
   }
 
   getReport(): AssetLoadReport {

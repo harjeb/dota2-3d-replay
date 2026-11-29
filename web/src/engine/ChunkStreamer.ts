@@ -57,7 +57,10 @@ export class ChunkStreamer {
     const existing = this.inflight.get(index);
     if (existing) return existing;
 
-    const url = `/api/replays/${encodeURIComponent(this.replayId)}/chunks/${index}`;
+    const cacheBuster = this.manifest.stats?.extractedAt
+      ? `?v=${encodeURIComponent(this.manifest.stats.extractedAt)}`
+      : '';
+    const url = `/api/replays/${encodeURIComponent(this.replayId)}/chunks/${index}${cacheBuster}`;
     const p = fetch(url)
       .then(async (res) => {
         if (!res.ok) return null;

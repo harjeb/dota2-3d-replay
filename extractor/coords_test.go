@@ -84,3 +84,28 @@ func TestStringInterner(t *testing.T) {
 		t.Fatalf("unexpected intern indices: a=%d b=%d a2=%d empty=%d", a, b, a2, empty)
 	}
 }
+
+func TestActivityFromNetworkActivity(t *testing.T) {
+	cases := []struct {
+		netAct int32
+		want   uint8
+		ok     bool
+	}{
+		{1500, ActivityIdle, true},
+		{1502, ActivityMove, true},
+		{1503, ActivityAttack, true},
+		{1504, ActivityAttack, true},
+		{1505, ActivityAttack, true},
+		{1506, ActivityDead, true},
+		{1510, ActivityCast, true},
+		{1523, ActivityCast, true},
+		{1728, ActivityCast, true},
+		{1534, ActivityIdle, false}, // ACT_DOTA_SPAWN should not trigger cast
+	}
+	for _, tc := range cases {
+		got, ok := ActivityFromNetworkActivity(tc.netAct)
+		if ok != tc.ok || (ok && got != tc.want) {
+			t.Fatalf("ActivityFromNetworkActivity(%d) = (%d, %v), want (%d, %v)", tc.netAct, got, ok, tc.want, tc.ok)
+		}
+	}
+}

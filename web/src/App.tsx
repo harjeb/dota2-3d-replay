@@ -30,12 +30,14 @@ import type {
   TimelineMarker,
   VisionMode,
 } from './engine/types';
+import { getStatusLabel, getUnitName, useDotaI18n } from './i18n/dotaI18n';
 
 export function App() {
   const viewportRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<ReplayScene | null>(null);
   const streamerRef = useRef<ChunkStreamer | null>(null);
   const manifestRef = useRef<ReplayManifest | null>(null);
+  const dotaI18n = useDotaI18n();
 
   const [lang, setLang] = useState<'zh' | 'en'>('zh');
   const [replayId, setReplayId] = useState<string | null>(null);
@@ -58,6 +60,7 @@ export function App() {
     wards: true,
     visionRings: true,
     projectiles: true,
+    spells: true,
     trails: true,
     nameplates: true,
     grid: false,
@@ -136,9 +139,12 @@ export function App() {
         if (!alive) return;
         manifestRef.current = m;
         setManifest(m);
-        setSelectedEntityId(null);
+        const defaultHeroId = m.heroes?.[0]?.entityId ?? null;
+        setSelectedEntityId(defaultHeroId);
         setFollowEntityId(null);
         sceneRef.current?.setReplayManifest(m);
+        sceneRef.current?.setSelectedEntity(defaultHeroId);
+        sceneRef.current?.setFollowEntity(null);
 
         // Start playback at first exciting moment for demo (0s) or start of match
         const startT = m.startTime;
@@ -380,17 +386,19 @@ export function App() {
               className={`unit-plate ${p.selected ? 'is-selected' : ''}`}
               style={{ left: p.screenX, top: p.screenY }}
             >
-              {(p.st & (1 | 4 | 8)) !== 0 && (
+              {(p.st & (1 | 2 | 4 | 8 | 16)) !== 0 && (
                 <div className="unit-plate-status">
-                  {Boolean(p.st & 4) && <span className="status-tag bkb">BKB</span>}
-                  {Boolean(p.st & 1) && <span className="status-tag stun">STUN</span>}
-                  {Boolean(p.st & 8) && <span className="status-tag invis">INVIS</span>}
+                  {Boolean(p.st & 4) && <span className="status-tag bkb">{getStatusLabel('bkb', lang)}</span>}
+                  {Boolean(p.st & 1) && <span className="status-tag stun">{getStatusLabel('stun', lang)}</span>}
+                  {Boolean(p.st & 2) && <span className="status-tag silence">{getStatusLabel('silence', lang)}</span>}
+                  {Boolean(p.st & 16) && <span className="status-tag root">{getStatusLabel('root', lang)}</span>}
+                  {Boolean(p.st & 8) && <span className="status-tag invis">{getStatusLabel('invis', lang)}</span>}
                 </div>
               )}
               {!isSmall && (
                 <div className="unit-plate-head">
                   {p.lv > 0 && <span className="unit-plate-lv">{p.lv}</span>}
-                  <span>{p.name}</span>
+                  <span>{getUnitName(p.rawName || p.name, lang, dotaI18n)}</span>
                 </div>
               )}
               <div className={`unit-plate-bars ${isSmall ? 'is-small' : ''}`}>
@@ -411,8 +419,8 @@ export function App() {
       {/* Camera controls hint */}
       <div className="camera-hint mono">
         {lang === 'zh'
-          ? '拖动/WASD 平移 · 滚轮缩放 · Alt+拖动/QE 旋转俯仰 · 点击单位查看3D坐标 · Space 播放/暂停'
-          : 'Drag/WASD Pan · Wheel Zoom · Alt+Drag/QE Orbit · Click Unit to Inspect · Space Play/Pause'}
+          ? 'WASD/拖动 平移 · 滚轮缩放 · Alt+拖动 旋转 · Space 暂停'
+          : 'Drag/WASD Pan · Wheel Zoom · Alt+Drag Orbit · Space Pause'}
       </div>
 
       {/* Top Broadcast Scoreboard & Toolbar */}

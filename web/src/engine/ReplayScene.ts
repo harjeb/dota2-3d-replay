@@ -1,10 +1,12 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { AssetManager, type AssetLoadReport, type BoundInstance } from './AssetManager';
 import { CameraController } from './CameraController';
 import { DEFAULT_TRANSFORM, dotaToScene, dotaYawToSceneRotY } from './CoordinateSystem';
 import { FogOfWarSystem } from './FogOfWar';
-import { createProceduralEntity, createProjectileMesh, type ProceduralEntityRig } from './ProceduralModels';
+import { createProceduralEntity, type ProceduralEntityRig } from './ProceduralModels';
 import { ProceduralTerrain } from './ProceduralTerrain';
+import { SpellEffectsSystem } from './SpellEffects';
 import type {
   AssetManifest,
   CameraPreset,
@@ -59,17 +61,16 @@ export class ReplayScene {
   }> = [];
   private fog: FogOfWarSystem;
   private entitiesGroup = new THREE.Group();
-  private projectilesGroup = new THREE.Group();
-  private fxGroup = new THREE.Group();
   private trailsGroup = new THREE.Group();
+  private spellFx = new SpellEffectsSystem();
+  private heroKeyById = new Map<number, string>();
 
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
   private rimLight: THREE.DirectionalLight;
+  private envRT: THREE.WebGLRenderTarget | null = null;
 
   private entities = new Map<number, SceneEntityRecord>();
-  private projMeshes = new Map<string, THREE.Group>();
-  private fxPool: THREE.Mesh[] = [];
 
   private transform: MapTransformConfig = { ...DEFAULT_TRANSFORM };
   private layers: SceneLayers = {
@@ -77,6 +78,7 @@ export class ReplayScene {
     wards: true,
     visionRings: true,
     projectiles: true,
+    spells: true,
     trails: true,
     nameplates: true,
     grid: false,
@@ -100,8 +102,8 @@ export class ReplayScene {
     this.callbacks = callbacks;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x070b11);
-    this.scene.fog = new THREE.FogExp2(0x070b11, 0.0028);
+    this.scene.background = new THREE.Color(0x101824);
+    this.scene.fog = new THREE.Fog(0x101824, 260, 620);
 
     const w = Math.max(1, container.clientWidth);
     const h = Math.max(1, container.clientHeight);
@@ -117,14 +119,20 @@ export class ReplayScene {
     this.renderer.shadowMap.enabled = !isSoftwareGL;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.28;
     container.appendChild(this.renderer.domElement);
 
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    this.scene.environment = this.envRT.texture;
+    (this.scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity = 0.32;
+    pmrem.dispose();
+
     // Three-point outdoor lighting that shifts between Dota Day & Night
-    this.hemiLight = new THREE.HemisphereLight(0xbcd6f5, 0x202733, 0.78);
+    this.hemiLight = new THREE.HemisphereLight(0xdbeaff, 0x465264, 1.05);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff1d6, 1.45);
+    this.sunLight = new THREE.DirectionalLight(0xfff3dc, 1.75);
     this.sunLight.position.set(-60, 110, 65);
     this.sunLight.castShadow = !isSoftwareGL;
     this.sunLight.shadow.mapSize.set(2048, 2048);
@@ -137,7 +145,7 @@ export class ReplayScene {
     this.sunLight.shadow.bias = -0.0005;
     this.scene.add(this.sunLight);
 
-    this.rimLight = new THREE.DirectionalLight(0x5288c4, 0.42);
+    this.rimLight = new THREE.DirectionalLight(0x8ab8eb, 0.58);
     this.rimLight.position.set(70, 50, -70);
     this.scene.add(this.rimLight);
 
@@ -150,8 +158,7 @@ export class ReplayScene {
 
     this.scene.add(this.trailsGroup);
     this.scene.add(this.entitiesGroup);
-    this.scene.add(this.projectilesGroup);
-    this.scene.add(this.fxGroup);
+    this.scene.add(this.spellFx.group);
 
     this.cameraCtrl = new CameraController(this.camera, this.renderer.domElement, this.transform);
     this.assets = new AssetManager(() => this.onAssetsReloaded());
@@ -165,6 +172,7 @@ export class ReplayScene {
 
   setReplayManifest(manifest: ReplayManifest | null) {
     this.manifest = manifest;
+    this.heroKeyById = new Map((manifest?.heroes ?? []).map((h) => [h.entityId, h.key]));
     this.clearEntities();
     this.selectedEntityId = null;
     this.followEntityId = null;
@@ -298,7 +306,8 @@ export class ReplayScene {
     this.terrain.setTreesVisible(layers.trees);
     this.customTreesGroup.visible = layers.trees;
     this.trailsGroup.visible = layers.trails;
-    this.projectilesGroup.visible = layers.projectiles;
+    this.spellFx.group.visible = layers.spells || layers.projectiles;
+    if (!layers.spells && !layers.projectiles) this.spellFx.clear();
     if (this.lastState) {
       this.syncState(this.lastState, 0);
     }
@@ -344,15 +353,12 @@ export class ReplayScene {
   }
 
   private clearEntities() {
+    this.spellFx.clear();
     for (const rec of this.entities.values()) {
       this.entitiesGroup.remove(rec.root);
       if (rec.trailLine) this.trailsGroup.remove(rec.trailLine);
     }
     this.entities.clear();
-    for (const m of this.projMeshes.values()) {
-      this.projectilesGroup.remove(m);
-    }
-    this.projMeshes.clear();
   }
 
   /** Pushes an interpolated frame state into the 3D WebGL scene. */
@@ -364,12 +370,16 @@ export class ReplayScene {
     const strings = this.manifest?.stringTable ?? [];
     const hasVisionMask = Boolean(this.manifest?.hasVisionMask);
 
-    // 1. Dynamic Day/Night atmosphere lighting
-    const targetSunInt = state.day ? 1.5 : 0.62;
-    const targetHemiInt = state.day ? 0.8 : 0.42;
+    // 1. Dynamic Day/Night atmosphere lighting (keep night moonlit & crisp, clearly distinct from Fog-of-War)
+    const targetSunInt = state.day ? 1.75 : 1.18;
+    const targetHemiInt = state.day ? 1.05 : 0.82;
+    const targetRimInt = state.day ? 0.58 : 0.65;
     this.sunLight.intensity += (targetSunInt - this.sunLight.intensity) * 0.08;
     this.hemiLight.intensity += (targetHemiInt - this.hemiLight.intensity) * 0.08;
-    this.sunLight.color.setHex(state.day ? 0xfff0d4 : 0x7ca7db);
+    this.rimLight.intensity += (targetRimInt - this.rimLight.intensity) * 0.08;
+    this.sunLight.color.setHex(state.day ? 0xfff3dc : 0xa8c8f5);
+    this.hemiLight.color.setHex(state.day ? 0xdbeaff : 0x9bbce8);
+    this.hemiLight.groundColor.setHex(state.day ? 0x465264 : 0x354357);
 
     // 2. Sync dynamic cut trees & Fog of War
     this.terrain.syncCutTrees(state.cutTrees);
@@ -389,6 +399,13 @@ export class ReplayScene {
       activeIds.add(e.id);
 
       let rec = this.entities.get(e.id);
+      // Source 2 reuses entity indices: a different unit (e.g. a new neutral species) needs a fresh model.
+      if (rec && (rec.name !== name || rec.kind !== e.k)) {
+        this.entitiesGroup.remove(rec.root);
+        if (rec.trailLine) this.trailsGroup.remove(rec.trailLine);
+        this.entities.delete(e.id);
+        rec = undefined;
+      }
       if (!rec) {
         rec = this.createEntityRecord(e, name);
         this.entities.set(e.id, rec);
@@ -408,13 +425,6 @@ export class ReplayScene {
         if (rec.custom.mixer && animDt > 0) rec.custom.mixer.update(animDt);
       } else if (rec.procedural) {
         rec.procedural.selectionRing.visible = e.id === this.selectedEntityId;
-        if (rec.procedural.bkbDome) {
-          rec.procedural.bkbDome.visible = Boolean((e.st ?? 0) & 4) && !isDead;
-        }
-        if (rec.procedural.stunHalo) {
-          rec.procedural.stunHalo.visible = Boolean((e.st ?? 0) & 1) && !isDead;
-          rec.procedural.stunHalo.rotation.z += animDt * 4;
-        }
         if (rec.procedural.visionRing) {
           rec.procedural.visionRing.visible = this.layers.visionRings && visibleInFog;
         }
@@ -483,31 +493,20 @@ export class ReplayScene {
       }
     }
 
-    // 4. Sync 3D linear & tracking projectiles
-    const activeProjs = new Set<string>();
-    if (this.layers.projectiles) {
-      for (const p of state.projectiles) {
-        activeProjs.add(p.key);
-        let mesh = this.projMeshes.get(p.key);
-        if (!mesh) {
-          mesh = createProjectileMesh(p.type, p.isAttack, p.team);
-          this.projMeshes.set(p.key, mesh);
-          this.projectilesGroup.add(mesh);
-        }
-        dotaToScene(p.x, p.y, p.z, this.transform, posBuf);
-        mesh.position.copy(posBuf);
-        mesh.rotation.y = dotaYawToSceneRotY(p.yaw, this.transform);
-      }
-    }
-    for (const [k, m] of this.projMeshes) {
-      if (!activeProjs.has(k)) {
-        this.projectilesGroup.remove(m);
-        this.projMeshes.delete(k);
-      }
-    }
-
-    // 5. Render transient 3D spell rings, death pulses & map ping beacons
-    this.renderTransientEffects(state);
+    // 4. Authentic Source 2 VPK particles: spells, projectiles, status effects & world pings
+    const fxCtx = {
+      t: state.t,
+      dt: animDt,
+      transform: this.transform,
+      entityMap: state.entityMap,
+      strings,
+      heroKeyById: this.heroKeyById,
+      isEntityVisible: (id: number) => this.entities.get(id)?.root.visible ?? true,
+    };
+    this.spellFx.update(this.layers.spells ? (state.activeParticles ?? []) : [], fxCtx);
+    this.spellFx.updateProjectiles(this.layers.projectiles ? state.projectiles : [], fxCtx);
+    this.spellFx.updateStatus(this.layers.spells ? state.entities : [], fxCtx);
+    this.spellFx.updatePings(this.layers.spells ? state.activePings : [], fxCtx);
   }
 
   private createEntityRecord(e: EntityFrame, name: string): SceneEntityRecord {
@@ -532,14 +531,39 @@ export class ReplayScene {
       keysToTry.push(clean.includes('observer') ? 'observer' : 'sentry');
     } else if (e.k === 'C') {
       const side = e.tm === 2 ? 'radiant' : 'dire';
-      const sub = clean.includes('ranged') ? 'ranged' : 'melee';
-      keysToTry.push(`creep_${sub}_${side}`, `creep_${side}`, 'creep');
+      if (clean.includes('flagbearer')) {
+        keysToTry.push(`creep_flagbearer_${side}`, `creep_melee_${side}`);
+      } else if (clean.includes('siege')) {
+        keysToTry.push(`creep_siege_${side}`, `creep_ranged_${side}`);
+      } else if (clean.includes('ranged')) {
+        keysToTry.push(`creep_ranged_${side}`);
+      }
+      keysToTry.push(`creep_melee_${side}`, `creep_${side}`, 'creep');
     } else if (e.k === 'K') {
       keysToTry.push('courier');
     } else if (e.k === 'N') {
       if (clean.includes('roshan')) keysToTry.push('roshan');
       else if (clean.includes('miniboss')) keysToTry.push('tormentor');
-      else keysToTry.push('neutral');
+      else {
+        if (clean.includes('mud_golem')) keysToTry.push('neutral_mud_golem');
+        if (clean.includes('granite_golem')) keysToTry.push('neutral_rock_golem');
+        if (clean.includes('tadpole')) keysToTry.push('neutral_tadpole', 'neutral_froglet');
+        if (clean.includes('froglet_mage')) keysToTry.push('neutral_froglet_mage', 'neutral_froglet');
+        if (clean.includes('grown_frog_mage')) keysToTry.push('neutral_grown_frog_mage', 'neutral_grown_frog');
+        if (clean.includes('ancient_frog_mage')) keysToTry.push('neutral_ancient_frog_mage', 'neutral_ancient_frog');
+        if (clean.includes('eimermole_foreman')) keysToTry.push('neutral_kobold_taskmaster', 'neutral_kobold');
+        else if (clean.includes('eimermole')) keysToTry.push('neutral_kobold_tunneler', 'neutral_kobold');
+        if (clean.includes('odobenus_frostmage')) keysToTry.push('neutral_ice_shaman', 'neutral_ogre_magi');
+        else if (clean.includes('odobenus')) keysToTry.push('neutral_polar_furbolg_champion', 'neutral_ogre_mauler');
+        if (clean.includes('ogre_seal_pup')) keysToTry.push('neutral_ogre_mauler', 'neutral_polar_furbolg_champion');
+        else if (clean.includes('ogre_seal')) keysToTry.push('neutral_polar_furbolg_ursa_warrior', 'neutral_ogre_mauler');
+        if (clean.includes('radigull')) keysToTry.push('neutral_harpy_storm', 'neutral_harpy_scout');
+        if (clean.includes('skeleton')) keysToTry.push('neutral_dark_troll');
+        keysToTry.push('neutral');
+      }
+    } else if (e.k === 'S') {
+      if (clean.includes('skeleton')) keysToTry.push('neutral_dark_troll');
+      if (clean.includes('radigull')) keysToTry.push('neutral_harpy_scout');
     }
 
     const custom = this.assets.instantiateCustom(category, keysToTry);
@@ -598,68 +622,6 @@ export class ReplayScene {
     };
   }
 
-  private renderTransientEffects(state: InterpolatedState) {
-    let idx = 0;
-    const ensureRing = (color: number) => {
-      let mesh = this.fxPool[idx];
-      if (!mesh) {
-        const geo = new THREE.RingGeometry(0.75, 1.0, 28);
-        geo.rotateX(-Math.PI / 2);
-        const mat = new THREE.MeshBasicMaterial({
-          color,
-          transparent: true,
-          opacity: 0.85,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        });
-        mesh = new THREE.Mesh(geo, mat);
-        this.fxPool.push(mesh);
-        this.fxGroup.add(mesh);
-      }
-      mesh.visible = true;
-      (mesh.material as THREE.MeshBasicMaterial).color.setHex(color);
-      idx++;
-      return mesh;
-    };
-
-    const posBuf = new THREE.Vector3();
-
-    for (const ev of state.activeEvents) {
-      if (ev.x === 0 && ev.y === 0) continue;
-      const p = ev.age / 1.6;
-      const color =
-        ev.type === 'death'
-          ? 0xff5247
-          : ev.type === 'roshan' || ev.type === 'aegis'
-            ? 0xf5c84c
-            : ev.type === 'building'
-              ? 0xff9b38
-              : ev.team === 2
-                ? 0x4de08c
-                : 0x62a8ff;
-      const mesh = ensureRing(color);
-      dotaToScene(ev.x, ev.y, ev.z, this.transform, posBuf);
-      mesh.position.set(posBuf.x, posBuf.y + 0.16, posBuf.z);
-      const maxScale = ev.type === 'death' || ev.type === 'building' ? 5.2 : 3.2;
-      mesh.scale.setScalar(0.8 + p * maxScale);
-      (mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (1 - p) * 0.85);
-    }
-
-    for (const pg of state.activePings) {
-      const p = (pg.age % 1.0) / 1.0;
-      const fade = Math.max(0, 1 - pg.age / 3.2);
-      const mesh = ensureRing(pg.pingType === 1 ? 0xff4d4d : 0xf4cf6b);
-      dotaToScene(pg.x, pg.y, pg.z, this.transform, posBuf);
-      mesh.position.set(posBuf.x, posBuf.y + 0.25, posBuf.z);
-      mesh.scale.setScalar(1.2 + p * 6.5);
-      (mesh.material as THREE.MeshBasicMaterial).opacity = fade * (1 - p);
-    }
-
-    for (let i = idx; i < this.fxPool.length; i++) {
-      this.fxPool[i].visible = false;
-    }
-  }
-
   private emitProjectedPlates() {
     if (!this.callbacks.onPlatesUpdate) return;
     if (!this.layers.nameplates || !this.lastState) {
@@ -703,6 +665,7 @@ export class ReplayScene {
         id: e.id,
         k: e.k,
         name: cleanName,
+        rawName,
         team: e.tm,
         screenX: Math.round(sx),
         screenY: Math.round(sy),
@@ -778,6 +741,8 @@ export class ReplayScene {
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
     this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('resize', this.onResize);
+    this.spellFx.dispose();
+    this.envRT?.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }

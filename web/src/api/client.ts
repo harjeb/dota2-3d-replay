@@ -23,8 +23,13 @@ export function formatAbilityName(name: string): string {
   return name.replace(/_/g, ' ');
 }
 
-/** Steam CDN hero portrait URL (with graceful onError fallback in UI). */
+/** Local VPK-extracted hero portrait URL (with Steam CDN fallback available via heroPortraitCdnUrl). */
 export function heroPortraitUrl(heroKey: string): string {
+  const slug = heroKey.toLowerCase().replace(/^npc_dota_hero_/, '');
+  return `/assets/ui/icons/heroes/${slug}.png`;
+}
+
+export function heroPortraitCdnUrl(heroKey: string): string {
   const slug = heroKey.toLowerCase().replace(/^npc_dota_hero_/, '');
   return `https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/${slug}.png`;
 }

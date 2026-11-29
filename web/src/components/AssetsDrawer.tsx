@@ -2,6 +2,7 @@ import { Check, RefreshCw, Save, X } from 'lucide-react';
 import React, { useState } from 'react';
 import type { AssetLoadReport } from '../engine/AssetManager';
 import type { AssetManifest, HeroDescriptor, MapTransformConfig } from '../engine/types';
+import { getHeroName, useDotaI18n } from '../i18n/dotaI18n';
 
 interface Props {
   lang: 'zh' | 'en';
@@ -26,6 +27,7 @@ export const AssetsDrawer: React.FC<Props> = ({
   onReloadAssets,
   onClose,
 }) => {
+  const db = useDotaI18n();
   const [reloading, setReloading] = useState(false);
   const [saved, setSaved] = useState(false);
 
@@ -244,9 +246,12 @@ export const AssetsDrawer: React.FC<Props> = ({
           <div className="asset-table mono">
             {heroes.map((h) => {
               const isCustom = loadedSet.has(`hero:${h.key.toLowerCase()}`);
+              const heroName = getHeroName(h.key, lang, db);
               return (
                 <div key={h.entityId} className="asset-row">
-                  <span>{h.key}.glb</span>
+                  <span>
+                    {heroName} <span style={{ color: 'var(--text-muted)' }}>({h.key}.glb)</span>
+                  </span>
                   <span className={`badge ${isCustom ? 'is-good' : ''}`}>
                     {isCustom ? 'Custom GLB' : 'Fallback Mesh'}
                   </span>

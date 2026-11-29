@@ -2,6 +2,7 @@ import { ChevronRight, Flame } from 'lucide-react';
 import React from 'react';
 import { formatClock } from '../api/client';
 import type { TimelineMarker } from '../engine/types';
+import { formatTimelineMarker, useDotaI18n } from '../i18n/dotaI18n';
 
 interface Props {
   lang: 'zh' | 'en';
@@ -20,6 +21,7 @@ export const CombatFeed: React.FC<Props> = ({
   onToggleOpen,
   onJumpToMarker,
 }) => {
+  const db = useDotaI18n();
   if (!open) {
     return (
       <button
@@ -69,7 +71,7 @@ export const CombatFeed: React.FC<Props> = ({
                 onClick={() => onJumpToMarker(m)}
               >
                 <span className="event-time">{formatClock(m.t)}</span>
-                <span className="event-label">{m.label}</span>
+                <span className="event-label">{formatTimelineMarker(m, lang, db)}</span>
               </button>
             );
           })
