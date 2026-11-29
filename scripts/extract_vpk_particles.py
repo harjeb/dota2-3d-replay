@@ -29,7 +29,7 @@ import subprocess
 import tempfile
 from typing import Any
 
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DOTA_VPK = Path(r"C:\Program Files (x86)\Steam\steamapps\common\dota 2 beta\game\dota\pak01_dir.vpk")
@@ -507,12 +507,58 @@ def parse_kv1_vmat(text: str) -> dict[str, str]:
     return params
 
 
+KV1_NUMBER_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+
+
+def kv1_float(value: Any, default: float = 1.0) -> float:
+    """Read one float out of a KV1 value.
+
+    Valve materials mix literals with expressions such as `return $OVERBRIGHT;`, so a bare
+    `float(value)` raises on perfectly valid files. Take the first number in the token and
+    fall back to `default` when there is none.
+    """
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        return float(value)
+    if not isinstance(value, str):
+        return default
+    hit = KV1_NUMBER_RE.search(value)
+    if hit is None:
+        return default
+    try:
+        return float(hit.group(0))
+    except ValueError:
+        return default
+
+
+def open_rgba_image(path: Path) -> Image.Image | None:
+    """Load a texture as RGBA, or None when PIL cannot read it.
+
+    Valve ships side files next to textures that are not images at all (`.mks` channel
+    data, raw `.dds`), and a single unreadable file must not abort a whole extraction.
+    """
+    try:
+        with Image.open(path) as image:
+            return image.convert("RGBA")
+    except (UnidentifiedImageError, OSError, ValueError):
+        return None
+
+
 def parse_vec_float(s: str) -> list[float] | None:
     m = re.match(r"\[([^\]]+)\]", s.strip())
     if not m:
         return None
-    parts = [float(x) for x in m.group(1).split()]
-    return parts
+    parts: list[float] = []
+    for token in m.group(1).split():
+        hit = KV1_NUMBER_RE.search(token)
+        if hit is None:
+            continue
+        try:
+            parts.append(float(hit.group(0)))
+        except ValueError:
+            continue
+    return parts or None
 
 
 def build_vmat_texture(vmat_kv: dict[str, str], vmat_src_dir: Path, out_png: Path) -> dict[str, Any]:
@@ -523,7 +569,7 @@ def build_vmat_texture(vmat_kv: dict[str, str], vmat_src_dir: Path, out_png: Pat
     mod2x = vmat_kv.get("F_MOD_2X") == "1"
     tint_vec = parse_vec_float(vmat_kv.get("g_vColorTint", "")) or [1.0, 1.0, 1.0, 1.0]
     flow_vec = parse_vec_float(vmat_kv.get("g_vFlowColor", ""))
-    overbright = float(vmat_kv.get("g_flOverbrightFactor", "1.0") or "1.0")
+    overbright = kv1_float(vmat_kv.get("g_flOverbrightFactor"), 1.0)
 
     def open_tex(val: str) -> Image.Image | None:
         if not val or val.startswith("["):
@@ -531,7 +577,7 @@ def build_vmat_texture(vmat_kv: dict[str, str], vmat_src_dir: Path, out_png: Pat
         p = vmat_src_dir / normalize_res(val)
         if not p.exists():
             return None
-        return Image.open(p).convert("RGBA")
+        return open_rgba_image(p)
 
     img_col = open_tex(tex_color_val)
     img_tr = open_tex(tex_trans_val)
@@ -806,20 +852,21 @@ def extract_particles(
                     f_path = next((c for c in cands if c.exists()), None)
                     if f_path is None:
                         continue
+                    cell = open_rgba_image(f_path)
+                    if cell is None:
+                        continue
                     seq_files.append(f_path)
-                    with Image.open(f_path) as cim:
-                        cell = cim.convert("RGBA")
-                        x0 = max(0, min(w - 1, int(round(u0 * w - 0.5))))
-                        y0 = max(0, min(h - 1, int(round(v0 * h - 0.5))))
-                        # Clip cell if Source2Viewer rounding puts 1px past edge
-                        cw, ch = cell.size
-                        tw = min(cw, w - x0)
-                        th = min(ch, h - y0)
-                        if tw > 0 and th > 0:
-                            if tw != cw or th != ch:
-                                cell = cell.crop((0, 0, tw, th))
-                            atlas.paste(cell, (x0, y0))
-                            pasted += 1
+                    x0 = max(0, min(w - 1, int(round(u0 * w - 0.5))))
+                    y0 = max(0, min(h - 1, int(round(v0 * h - 0.5))))
+                    # Clip cell if Source2Viewer rounding puts 1px past edge
+                    cw, ch = cell.size
+                    tw = min(cw, w - x0)
+                    th = min(ch, h - y0)
+                    if tw > 0 and th > 0:
+                        if tw != cw or th != ch:
+                            cell = cell.crop((0, 0, tw, th))
+                        atlas.paste(cell, (x0, y0))
+                        pasted += 1
             if pasted == 0:
                 return False
             out_png.parent.mkdir(parents=True, exist_ok=True)
@@ -832,24 +879,28 @@ def extract_particles(
             return True
 
         def process_vtex(rel_vtex: str) -> tuple[str, str | None, list[dict[str, Any]] | None]:
-            found = resolve_vpk_entry(vpk_indexes, rel_vtex)
-            if found is None:
-                return rel_vtex, None, None
-            idx, vpk_key = found
-            raw = idx.read(vpk_key)
-            sheet_info = parse_vtex_sheet(raw) if raw else None
-            sequences = sheet_info[2] if sheet_info else None
-            rel_png = rel_vtex[:-5] + ".png"
-            out_png = tex_out / rel_png
-            if not out_png.exists():
-                if sheet_info is not None and stitch_sheet_atlas(out_png, *sheet_info):
+            try:
+                found = resolve_vpk_entry(vpk_indexes, rel_vtex)
+                if found is None:
+                    return rel_vtex, None, None
+                idx, vpk_key = found
+                raw = idx.read(vpk_key)
+                sheet_info = parse_vtex_sheet(raw) if raw else None
+                sequences = sheet_info[2] if sheet_info else None
+                rel_png = rel_vtex[:-5] + ".png"
+                out_png = tex_out / rel_png
+                if not out_png.exists():
+                    if sheet_info is not None and stitch_sheet_atlas(out_png, *sheet_info):
+                        return rel_vtex, f"tex/{rel_png}", sequences
+                    run_s2v(cli, idx.dir_vpk, vpk_key, tex_out, ["-d"])
+                    if not out_png.exists() and sheet_info is not None:
+                        stitch_sheet_atlas(out_png, *sheet_info)
+                if out_png.exists():
                     return rel_vtex, f"tex/{rel_png}", sequences
-                run_s2v(cli, idx.dir_vpk, vpk_key, tex_out, ["-d"])
-                if not out_png.exists() and sheet_info is not None:
-                    stitch_sheet_atlas(out_png, *sheet_info)
-            if out_png.exists():
-                return rel_vtex, f"tex/{rel_png}", sequences
-            return rel_vtex, None, sequences
+                return rel_vtex, None, sequences
+            except Exception as exc:  # one unreadable texture must not abort the batch
+                print(f"  ! vtex {rel_vtex}: {type(exc).__name__}: {exc}")
+                return rel_vtex, None, None
 
         with ThreadPoolExecutor(max_workers=workers) as ex:
             for rel_vtex, png_url, sheet in ex.map(process_vtex, sorted(vtex_refs)):
@@ -869,21 +920,25 @@ def extract_particles(
         materials_map: dict[str, dict[str, Any]] = {}
 
         def process_vmat(rel_vmat: str) -> tuple[str, dict[str, Any] | None]:
-            found = resolve_vpk_entry(vpk_indexes, rel_vmat)
-            if found is None:
+            try:
+                found = resolve_vpk_entry(vpk_indexes, rel_vmat)
+                if found is None:
+                    return rel_vmat, None
+                idx, vpk_key = found
+                run_s2v(cli, idx.dir_vpk, vpk_key, vmat_stage, ["-d"])
+                vmat_file = vmat_stage / rel_vmat
+                if not vmat_file.exists():
+                    return rel_vmat, None
+                kv = parse_kv1_vmat(vmat_file.read_text(encoding="utf-8", errors="replace"))
+                rel_png = rel_vmat[:-5] + ".png"
+                out_png = vmat_out / rel_png
+                meta = build_vmat_texture(kv, vmat_stage, out_png)
+                if out_png.exists():
+                    meta["tex"] = f"vmat/{rel_png}"
+                return rel_vmat, meta
+            except Exception as exc:  # one bad material must not abort the batch
+                print(f"  ! vmat {rel_vmat}: {type(exc).__name__}: {exc}")
                 return rel_vmat, None
-            idx, vpk_key = found
-            run_s2v(cli, idx.dir_vpk, vpk_key, vmat_stage, ["-d"])
-            vmat_file = vmat_stage / rel_vmat
-            if not vmat_file.exists():
-                return rel_vmat, None
-            kv = parse_kv1_vmat(vmat_file.read_text(encoding="utf-8", errors="replace"))
-            rel_png = rel_vmat[:-5] + ".png"
-            out_png = vmat_out / rel_png
-            meta = build_vmat_texture(kv, vmat_stage, out_png)
-            if out_png.exists():
-                meta["tex"] = f"vmat/{rel_png}"
-            return rel_vmat, meta
 
         # Run serially/thread-safe: some vmats share intermediate png paths in vmat_stage
         for rel_vmat in sorted(vmat_refs):
@@ -897,23 +952,27 @@ def extract_particles(
         models_map: dict[str, str] = {}
 
         def process_vmdl(rel_vmdl: str) -> tuple[str, str | None]:
-            found = resolve_vpk_entry(vpk_indexes, rel_vmdl)
-            if found is None:
+            try:
+                found = resolve_vpk_entry(vpk_indexes, rel_vmdl)
+                if found is None:
+                    return rel_vmdl, None
+                idx, vpk_key = found
+                rel_glb = rel_vmdl[:-5] + ".glb"
+                out_glb = mdl_out / rel_glb
+                if not out_glb.exists():
+                    run_s2v(
+                        cli,
+                        idx.dir_vpk,
+                        vpk_key,
+                        mdl_out,
+                        ["--gltf_export_format", "glb", "--gltf_export_materials", "--gltf_export_animations"],
+                    )
+                if out_glb.exists():
+                    return rel_vmdl, f"models/{rel_glb}"
                 return rel_vmdl, None
-            idx, vpk_key = found
-            rel_glb = rel_vmdl[:-5] + ".glb"
-            out_glb = mdl_out / rel_glb
-            if not out_glb.exists():
-                run_s2v(
-                    cli,
-                    idx.dir_vpk,
-                    vpk_key,
-                    mdl_out,
-                    ["--gltf_export_format", "glb", "--gltf_export_materials", "--gltf_export_animations"],
-                )
-            if out_glb.exists():
-                return rel_vmdl, f"models/{rel_glb}"
-            return rel_vmdl, None
+            except Exception as exc:  # one bad model must not abort the batch
+                print(f"  ! vmdl {rel_vmdl}: {type(exc).__name__}: {exc}")
+                return rel_vmdl, None
 
         for rel_vmdl in sorted(vmdl_refs):
             rel, glb_url = process_vmdl(rel_vmdl)
