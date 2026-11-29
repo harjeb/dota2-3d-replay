@@ -116,11 +116,20 @@ export interface VpcfSystemDef {
 export interface VfxManifest {
   schema: string;
   roots: string[];
-  systems: Record<string, VpcfSystemDef>;
   textures: Record<string, string>;
   sheets: Record<string, SheetSequence[]>;
   materials: Record<string, VmatMeta>;
   models: Record<string, string>;
+  /**
+   * Inline system definitions. Present on small "monolithic" drops; absent once the library
+   * is sharded, in which case systems are fetched from `shardDir` on demand.
+   */
+  systems?: Record<string, VpcfSystemDef>;
+  /** Folder holding the per-VPK-folder system shards, e.g. `vfx`. */
+  shardDir?: string;
+  /** Shard name -> system count, for diagnostics. */
+  shards?: Record<string, number>;
+  systemCount?: number;
 }
 
 /** Source 2 Z-up Hammer unit simulation state for a single particle. */

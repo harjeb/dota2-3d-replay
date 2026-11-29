@@ -84,6 +84,7 @@ export class SpellEffectsSystem {
   private frameDt = 0.016;
   private rankPriority: ParticleEvent[] = [];
   private rankRest: ParticleEvent[] = [];
+  private missingFx: string[] = [];
 
   constructor() {
     void this.assets.loadManifest();
@@ -127,12 +128,20 @@ export class SpellEffectsSystem {
     for (const rec of this.records.values()) rec.seen = false;
     let budget = MAX_ACTIVE_FX;
 
+    const missing = this.missingFx;
+    missing.length = 0;
+
     for (const p of this.rankEffects(particles)) {
       if (budget <= 0) break;
       if (p.own && !ctx.isEntityVisible(p.own)) continue;
       const vpcfPath = ctx.strings[p.h] ?? '';
-      const def = vpcfPath ? this.assets.getSystemDef(vpcfPath) : undefined;
-      if (!def) continue;
+      if (!vpcfPath) continue;
+      const def = this.assets.getSystemDef(vpcfPath);
+      if (!def) {
+        // Sharded library: this system arrives on a later frame once its shard lands.
+        missing.push(vpcfPath);
+        continue;
+      }
 
       const key = `${p.idx}:${p.t0}:${p.h}`;
       budget--;
@@ -152,6 +161,7 @@ export class SpellEffectsSystem {
       rec.vpcf.step(dt, ctx.transform);
     }
 
+    if (missing.length) this.assets.ensureSystems(missing);
     this.retireUnseen(this.records, dt, ctx.transform);
   }
 

@@ -26,10 +26,14 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 from typing import Any
 
 from PIL import Image, UnidentifiedImageError
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from split_vfx_manifest import write_sharded_manifest  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DOTA_VPK = Path(r"C:\Program Files (x86)\Steam\steamapps\common\dota 2 beta\game\dota\pak01_dir.vpk")
@@ -986,10 +990,10 @@ def extract_particles(
 
         print(f"Exported {len(models_map)}/{len(vmdl_refs)} .glb spell/particle models.")
 
-        # 6. Write compact vfx_manifest.json
+        # 6. Write the sharded vfx library: a slim index plus one system shard per VPK folder
         systems = {rel: compile_vpcf_system(doc) for rel, doc in sorted(parsed_vpcfs.items())}
         manifest = {
-            "schema": "dota2-3d-vfx/v1",
+            "schema": "dota2-3d-vfx/v2",
             "roots": root_vpcfs,
             "systems": systems,
             "textures": textures_map,
@@ -997,10 +1001,12 @@ def extract_particles(
             "materials": materials_map,
             "models": models_map,
         }
-        manifest_out = out_dir / "vfx_manifest.json"
-        manifest_out.write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
-        sz_kb = manifest_out.stat().st_size / 1024.0
-        print(f"Wrote {manifest_out} ({sz_kb:.1f} KB, {len(systems)} systems).")
+        index_path, shard_count = write_sharded_manifest(manifest, out_dir)
+        sz_mb = index_path.stat().st_size / 1048576.0
+        print(
+            f"Wrote {index_path.name} ({sz_mb:.2f} MB) + {shard_count} shards "
+            f"covering {len(systems)} systems."
+        )
 
 
 def main() -> None:

@@ -125,6 +125,8 @@ export class VpcfAssetCache {
   private gltfs = new Map<string, GLTF>();
   private gltfPending = new Set<string>();
   private materials = new Map<string, THREE.ShaderMaterial>();
+  private systems = new Map<string, VpcfSystemDef>();
+  private shardsRequested = new Set<string>();
   private softGlowTex: THREE.CanvasTexture;
   private loadingBlankTex: THREE.DataTexture;
   private texLoader = new THREE.TextureLoader();
@@ -164,11 +166,50 @@ export class VpcfAssetCache {
       .then((res) => (res.ok ? (res.json() as Promise<VfxManifest>) : null))
       .then((data) => {
         this.manifest = data;
+        if (data?.systems) {
+          for (const [key, def] of Object.entries(data.systems)) this.systems.set(key, def);
+        }
         if (data) this.prewarmCommonAssets(data);
         return data;
       })
       .catch(() => null);
     return this.manifestPromise;
+  }
+
+  /** Shard name for a `.vpcf` path, mirroring `shard_key` in split_vfx_manifest.py. */
+  private static shardOf(vpcfPath: string): string {
+    const slash = vpcfPath.lastIndexOf('/');
+    if (slash <= 0) return 'root';
+    return vpcfPath.slice(0, slash).replace(/\//g, '__');
+  }
+
+  /**
+   * Fetch the system shards covering `paths`, once each.
+   *
+   * A full VPK library is ~27k systems, so the manifest ships an index plus one shard per
+   * VPK folder. Callers stay synchronous: unknown systems simply do not render yet, and
+   * appear on a later frame once their shard lands.
+   */
+  ensureSystems(paths: Iterable<string>): void {
+    const manifest = this.manifest;
+    if (!manifest?.shardDir) return;
+    for (const raw of paths) {
+      const key = (raw ?? '').toLowerCase();
+      if (!key || this.systems.has(key)) continue;
+      const shard = VpcfAssetCache.shardOf(key);
+      if (this.shardsRequested.has(shard)) continue;
+      this.shardsRequested.add(shard);
+      void fetch(`${BASE_PARTICLES_URL}${manifest.shardDir}/${shard}.json`)
+        .then((res) => (res.ok ? (res.json() as Promise<Record<string, VpcfSystemDef>>) : null))
+        .then((data) => {
+          if (!data) {
+            this.shardsRequested.delete(shard);
+            return;
+          }
+          for (const [key2, def] of Object.entries(data)) this.systems.set(key2, def);
+        })
+        .catch(() => this.shardsRequested.delete(shard));
+    }
   }
 
   private prewarmCommonAssets(m: VfxManifest): void {
@@ -219,7 +260,7 @@ export class VpcfAssetCache {
 
   getSystemDef(vpcfPath: string): VpcfSystemDef | undefined {
     const key = vpcfPath.toLowerCase();
-    return this.manifest?.systems[key];
+    return this.systems.get(key) ?? this.manifest?.systems?.[key];
   }
 
   getSheet(vtexKey: string): SheetSequence[] | undefined {
