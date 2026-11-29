@@ -5,7 +5,10 @@ import type { ControlPoint } from './vfx/VpcfTypes';
 
 /** Source 2 ParticleAttachment_t values whose particle follows its owner entity. */
 const FOLLOW_ATTACH = new Set([1, 3, 4, 5, 6, 7, 9, 10]);
-const MAX_ACTIVE_FX = 160;
+// Every VPK particle system is available now, so a late-game teamfight can drive
+// several hundred concurrent effects. Ability-labelled and entity-owned systems are
+// served first; creep/building ambience fills whatever budget is left.
+const MAX_ACTIVE_FX = 512;
 const MAX_ACTIVE_PROJECTILES = 96;
 
 /**
@@ -79,9 +82,29 @@ export class SpellEffectsSystem {
   private pingRecords = new Map<string, FxRecord>();
   private lastT = -1;
   private frameDt = 0.016;
+  private rankPriority: ParticleEvent[] = [];
+  private rankRest: ParticleEvent[] = [];
 
   constructor() {
     void this.assets.loadManifest();
+  }
+
+  /**
+   * Orders networked effects so the render budget reaches gameplay first: ability casts
+   * (`ab`) and entity-owned systems, then ambient creep/building/ward systems. Replays the
+   * input untouched while everything still fits in the budget.
+   */
+  private rankEffects(particles: ParticleEvent[]): ParticleEvent[] {
+    if (particles.length <= MAX_ACTIVE_FX) return particles;
+    const priority = this.rankPriority;
+    const rest = this.rankRest;
+    priority.length = 0;
+    rest.length = 0;
+    for (const p of particles) {
+      if (p.ab >= 0 || p.own) priority.push(p);
+      else rest.push(p);
+    }
+    return priority.concat(rest);
   }
 
   /** Networked ParticleManager effects (spells, items, procs). */
@@ -104,7 +127,7 @@ export class SpellEffectsSystem {
     for (const rec of this.records.values()) rec.seen = false;
     let budget = MAX_ACTIVE_FX;
 
-    for (const p of particles) {
+    for (const p of this.rankEffects(particles)) {
       if (budget <= 0) break;
       if (p.own && !ctx.isEntityVisible(p.own)) continue;
       const vpcfPath = ctx.strings[p.h] ?? '';

@@ -628,6 +628,27 @@ def collect_root_vpcfs(replays: list[str], explicit_vpcfs: list[str]) -> list[st
     return sorted(roots)
 
 
+def collect_prefix_vpcfs(vpk_paths: list[Path], prefixes: list[str]) -> list[str]:
+    """Every `.vpcf_c` in the archives whose normalized path starts with one of `prefixes`.
+
+    Prefixes let a single run cover whole feature areas (e.g. every hero ability) instead
+    of only the systems some replay happened to touch.
+    """
+    wanted = [normalize_res(p) for p in prefixes if p]
+    if not wanted:
+        return []
+    found: set[str] = set()
+    for vpk in vpk_paths:
+        index = VpkIndex(vpk)
+        for key in index.entries:
+            if not key.endswith(".vpcf_c"):
+                continue
+            rel = key[: -len("_c")]
+            if any(rel.startswith(pref) for pref in wanted):
+                found.add(rel)
+    return sorted(found)
+
+
 def extract_particles(
     root_vpcfs: list[str],
     vpk_paths: list[Path],
@@ -876,6 +897,12 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Extract Dota 2 VPK particles, textures, sheets, materials & models.")
     ap.add_argument("--replay", action="append", default=[], help="Replay ID under data/replays/<id>/manifest.json")
     ap.add_argument("--vpcf", action="append", default=[], help="Explicit .vpcf asset path")
+    ap.add_argument(
+        "--prefix",
+        action="append",
+        default=[],
+        help="VPK path prefix whose every .vpcf is extracted, e.g. particles/units/heroes/hero_lina/",
+    )
     ap.add_argument("--dota-vpk", type=Path, default=DEFAULT_DOTA_VPK)
     ap.add_argument("--core-vpk", type=Path, default=DEFAULT_CORE_VPK)
     ap.add_argument("--cli", type=Path, default=DEFAULT_S2V_CLI)
@@ -884,10 +911,13 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=8)
     args = ap.parse_args()
 
+    vpk_paths = [args.dota_vpk, args.core_vpk]
     roots = collect_root_vpcfs(args.replay, args.vpcf)
+    if args.prefix:
+        roots = sorted(set(roots) | set(collect_prefix_vpcfs(vpk_paths, args.prefix)))
     if not roots:
-        ap.error("Provide at least one --replay <id> or --vpcf <path>")
-    extract_particles(roots, [args.dota_vpk, args.core_vpk], args.cli, args.out, args.cache_vpcf, args.workers)
+        ap.error("Provide at least one --replay <id>, --vpcf <path> or --prefix <vpk path prefix>")
+    extract_particles(roots, vpk_paths, args.cli, args.out, args.cache_vpcf, args.workers)
 
 
 if __name__ == "__main__":

@@ -18,8 +18,10 @@ const (
 
 const (
 	particleDefaultLife = 1.2  // seconds shown for fire-and-forget particles (create + release)
-	particleMaxLife     = 15.0 // drop persistent ambient/aura particles longer than this
-	particleMaxCPs      = 6
+	particleReleaseLife = 3.0  // a released system without a Destroy message keeps playing this long
+	particleMinLife     = 0.05 // one-frame create+destroy hits still get a visible flash
+	particleMaxLife     = 60.0 // long ground fields, auras and channels are gameplay, not ambient
+	particleMaxCPs      = 16   // complex systems drive up to 16 control points
 )
 
 // packetBitReader decodes the bit-packed inner message stream of a CDemoPacket
@@ -221,7 +223,7 @@ func (st *extractorState) handleParticleMessage(pm *dota.CUserMsg_ParticleManage
 	case dota.PARTICLE_MESSAGE_GAME_PARTICLE_MANAGER_EVENT_RELEASE:
 		// Server dropped its handle: the effect plays out its natural lifetime.
 		if ap, ok := st.activeParticles[idx]; ok {
-			end := math.Max(rawT+0.4, ap.ev.T0+particleDefaultLife)
+			end := math.Max(rawT+0.4, ap.ev.T0+particleReleaseLife)
 			st.finishParticle(ap, end, 0)
 		}
 
@@ -271,7 +273,11 @@ func (st *extractorState) finalizeParticles(lastRawT float64) []ParticleEvent {
 	}
 
 	isRelevantOwner := func(kind EntityKind) bool {
-		return kind == KindHero || kind == KindIllusion || kind == KindSummon || kind == KindNeutral
+		// Every classified gameplay unit may own a visible system: creeps, towers,
+		// Roshan, couriers and runes all drive real particle effects in Dota 2.
+		// Only unclassified/background owners are dropped here; the client applies
+		// its own importance-based budget when rendering.
+		return kind != KindUnknown
 	}
 
 	// Ability/item cast times per hero npc name.
@@ -334,7 +340,14 @@ func (st *extractorState) finalizeParticles(lastRawT float64) []ParticleEvent {
 	for _, fp := range st.finishedParticles {
 		ev := fp.ev
 		dur := ev.T1 - ev.T0
-		if dur <= 0 || dur > particleMaxLife {
+		if dur < 0 {
+			continue
+		}
+		// Fire-and-forget hits (create + immediate destroy) still read as a flash.
+		if dur < particleMinLife {
+			ev.T1 = round1(ev.T0 + particleMinLife)
+		}
+		if ev.T1-ev.T0 > particleMaxLife {
 			continue
 		}
 		relevant := isRelevantOwner(fp.ownerKind)
