@@ -12,6 +12,32 @@ import { discoverReplay } from './downloader/discovery.js';
 import { inspectReplayFile } from './downloader/decompress.js';
 import { downloadReplay } from './downloader/edgeDownload.js';
 
+// One FIFO extraction slot per server process, shared by upload and download.
+// Leave headroom under the 1.5 GiB target for Node, native memory and Go runtime
+// overhead outside its soft heap budget.
+const EXTRACTOR_MEMORY_LIMIT = '1GiB';
+let extractionTail = null;
+
+async function withExtractionSlot(run, onQueued) {
+  const previous = extractionTail;
+  let release;
+  const turn = new Promise((resolve) => { release = resolve; });
+  extractionTail = turn;
+  try {
+    if (previous) {
+      try {
+        onQueued?.();
+      } finally {
+        await previous;
+      }
+    }
+    return await run();
+  } finally {
+    if (extractionTail === turn) extractionTail = null;
+    release();
+  }
+}
+
 export function createReplayPipeline({ dataDir, extractorBin, log = console.log }) {
   const replaysDir = resolve(dataDir, 'replays');
   const jobs = new Map();
@@ -27,7 +53,7 @@ export function createReplayPipeline({ dataDir, extractorBin, log = console.log 
   };
 
   /** Runs the compiled Go `dota3d-extract` binary to produce manifest.json + chunked 3D frames. */
-  async function runExtractor3D({ inputPath, outDir, matchId, hz = 5, chunkSec = 30, demName }) {
+  async function runExtractor3D({ inputPath, outDir, matchId, hz = 5, chunkSec = 30, demName, onQueued, onStart }) {
     if (!existsSync(extractorBin)) {
       throw Object.assign(new Error(`Extractor binary not found at ${extractorBin}. Run npm run build:extractor.`), {
         code: 'extractor_missing',
@@ -42,33 +68,39 @@ export function createReplayPipeline({ dataDir, extractorBin, log = console.log 
     }
     args.push(inputPath, outDir);
 
-    return new Promise((resolvePromise, rejectPromise) => {
-      const child = spawn(extractorBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-      let stdout = '';
-      let stderr = '';
-      child.stdout.on('data', (d) => {
-        stdout += d.toString();
+    return withExtractionSlot(() => {
+      onStart?.();
+      return new Promise((resolvePromise, rejectPromise) => {
+        const child = spawn(extractorBin, args, {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: { ...process.env, GOMEMLIMIT: EXTRACTOR_MEMORY_LIMIT },
+        });
+        let stdout = '';
+        let stderr = '';
+        let spawnError;
+        child.stdout.setEncoding('utf8').on('data', (d) => { stdout = (stdout + d).slice(-65536); });
+        child.stderr.setEncoding('utf8').on('data', (d) => { stderr = (stderr + d).slice(-65536); });
+        child.on('error', (err) => { spawnError = err; });
+        // Release the slot only after the child is gone, including spawn failures.
+        child.on('close', (code, signal) => {
+          if (spawnError || code !== 0) {
+            const message = stderr.trim() || `dota3d-extract exited with ${signal || `code ${code}`}`;
+            rejectPromise(Object.assign(spawnError || new Error(message), { code: 'extract_failed' }));
+            return;
+          }
+          const lines = stdout.trim().split('\n');
+          try {
+            resolvePromise(JSON.parse(lines[lines.length - 1]));
+          } catch {
+            resolvePromise({ ok: true, raw: stdout.trim() });
+          }
+        });
       });
-      child.stderr.on('data', (d) => {
-        stderr += d.toString();
-      });
-      child.on('error', rejectPromise);
-      child.on('close', (code) => {
-        if (code !== 0) {
-          rejectPromise(
-            Object.assign(new Error(stderr.trim() || `dota3d-extract exited with code ${code}`), {
-              code: 'extract_failed',
-            }),
-          );
-          return;
-        }
-        const lines = stdout.trim().split('\n');
-        try {
-          const parsed = JSON.parse(lines[lines.length - 1]);
-          resolvePromise(parsed);
-        } catch {
-          resolvePromise({ ok: true, raw: stdout.trim() });
-        }
+    }, onQueued).catch((err) => {
+      // On Windows spawn can throw synchronously before emitting events.
+      if (err?.code === 'extract_failed') throw err;
+      throw Object.assign(new Error(err?.message || 'Could not run replay extractor', { cause: err }), {
+        code: 'extract_failed',
       });
     });
   }
@@ -152,13 +184,7 @@ export function createReplayPipeline({ dataDir, extractorBin, log = console.log 
           });
         }
 
-        updateJob(jobId, {
-          stage: 'extracting',
-          bytes: dl.bytes,
-          totalBytes: dl.bytes,
-          sourceFormat: inspected.format,
-          message: `Extracting full 3D spatial data at ${hz} Hz (preserving ${rawFileName})...`,
-        });
+        updateJob(jobId, { bytes: dl.bytes, totalBytes: dl.bytes, sourceFormat: inspected.format });
 
         const summary = await runExtractor3D({
           inputPath: rawFilePath,
@@ -167,6 +193,11 @@ export function createReplayPipeline({ dataDir, extractorBin, log = console.log 
           hz,
           chunkSec,
           demName: rawFileName,
+          onQueued: () => updateJob(jobId, { stage: 'queued', message: 'Waiting for the extraction slot...' }),
+          onStart: () => updateJob(jobId, {
+            stage: 'extracting',
+            message: `Extracting full 3D spatial data at ${hz} Hz (preserving ${rawFileName})...`,
+          }),
         });
 
         updateJob(jobId, {
@@ -240,11 +271,7 @@ export function createReplayPipeline({ dataDir, extractorBin, log = console.log 
             { code: 'invalid_format' },
           );
         }
-        updateJob(jobId, {
-          stage: 'extracting',
-          sourceFormat: inspected.format,
-          message: `Extracting full 3D spatial data (${inspected.format}, ${(inspected.bytes / 1048576).toFixed(1)} MB) at ${hz} Hz...`,
-        });
+        updateJob(jobId, { sourceFormat: inspected.format });
         const summary = await runExtractor3D({
           inputPath: rawFilePath,
           outDir,
@@ -252,6 +279,11 @@ export function createReplayPipeline({ dataDir, extractorBin, log = console.log 
           hz,
           chunkSec,
           demName: cleanName,
+          onQueued: () => updateJob(jobId, { stage: 'queued', message: 'Waiting for the extraction slot...' }),
+          onStart: () => updateJob(jobId, {
+            stage: 'extracting',
+            message: `Extracting full 3D spatial data (${inspected.format}, ${(inspected.bytes / 1048576).toFixed(1)} MB) at ${hz} Hz...`,
+          }),
         });
         updateJob(jobId, {
           status: 'done',

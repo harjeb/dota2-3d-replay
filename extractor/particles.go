@@ -84,7 +84,7 @@ func (r *packetBitReader) readBytes(n int) []byte {
 type activeParticle struct {
 	ev        ParticleEvent
 	hash      uint64
-	ownerKind string
+	ownerKind EntityKind
 	cps       map[int32][3]float64
 	cpEnts    map[int32]int32
 	cpOrder   []int32
@@ -259,7 +259,7 @@ func (st *extractorState) finishParticle(ap *activeParticle, endT, linger float6
 type finishedParticle struct {
 	ev        ParticleEvent
 	hash      uint64
-	ownerKind string
+	ownerKind EntityKind
 }
 
 // finalizeParticles flushes still-active particles, filters out ambient/non-gameplay
@@ -270,8 +270,8 @@ func (st *extractorState) finalizeParticles(lastRawT float64) []ParticleEvent {
 		st.finishParticle(ap, math.Min(lastRawT, ap.ev.T0+particleDefaultLife), 0)
 	}
 
-	isRelevantOwner := func(kind string) bool {
-		return kind == "H" || kind == "I" || kind == "S" || kind == "N"
+	isRelevantOwner := func(kind EntityKind) bool {
+		return kind == KindHero || kind == KindIllusion || kind == KindSummon || kind == KindNeutral
 	}
 
 	// Ability/item cast times per hero npc name.
@@ -294,7 +294,7 @@ func (st *extractorState) finalizeParticles(lastRawT float64) []ParticleEvent {
 	votes := make(map[uint64]map[int32]int, 128)
 	totals := make(map[uint64]int, 128)
 	for _, fp := range st.finishedParticles {
-		if fp.ownerKind != "H" {
+		if fp.ownerKind != KindHero {
 			continue
 		}
 		hero, ok := st.heroes[fp.ev.Owner]

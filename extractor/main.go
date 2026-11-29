@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"compress/bzip2"
-	"compress/gzip"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -107,8 +107,9 @@ type extractorState struct {
 	activeParticles   map[uint32]*activeParticle
 	finishedParticles []finishedParticle
 
-	// Buffered records before chunk writing
-	allFrames      []Frame
+	frames *frameSpool
+
+	// Events remain buffered until we can assign late records to their chunks.
 	allProjectiles []ProjectileEvent
 	allEvents      []SpatialEvent
 	allPings       []PingEvent
@@ -355,6 +356,7 @@ func (st *extractorState) registerCallbacks() {
 		if op.Flag(manta.EntityOpDeleted) {
 			delete(st.spatial, idx)
 			delete(st.prevPos, idx)
+			delete(st.frames.inventories, idx)
 			return nil
 		}
 
@@ -366,7 +368,7 @@ func (st *extractorState) registerCallbacks() {
 		st.spatial[idx] = e
 		st.seenEnts[idx] = true
 
-		if kind == "B" {
+		if kind == KindBuilding {
 			if _, exists := st.buildings[idx]; !exists {
 				if x, y, z, okPos := ReadWorldPos(e); okPos {
 					team, _ := ReadInt32(e, "m_iTeamNum")
@@ -388,7 +390,7 @@ func (st *extractorState) registerCallbacks() {
 					}
 				}
 			}
-		} else if kind == "H" {
+		} else if kind == KindHero {
 			if _, exists := st.heroes[idx]; !exists {
 				team, _ := ReadInt32(e, "m_iTeamNum")
 				pid, _ := ReadInt32(e, "m_iPlayerID", "m_nPlayerOwnerID")
@@ -650,7 +652,7 @@ func (st *extractorState) registerCallbacks() {
 				st.timeline = append(st.timeline, TimelineMarker{
 					T: rawT, Kind: "kill", Team: team,
 					Label: fmt.Sprintf("%s killed %s", shortUnit(attacker), shortUnit(target)),
-					X: ex, Y: ey, Z: ez, Actor: shortUnit(attacker), Target: shortUnit(target),
+					X:     ex, Y: ey, Z: ez, Actor: shortUnit(attacker), Target: shortUnit(target),
 				})
 			} else if target == "npc_dota_roshan" {
 				st.allEvents = append(st.allEvents, SpatialEvent{
@@ -661,7 +663,7 @@ func (st *extractorState) registerCallbacks() {
 				st.timeline = append(st.timeline, TimelineMarker{
 					T: rawT, Kind: "roshan", Team: int32(m.GetAttackerTeam()),
 					Label: "Roshan slain by " + shortUnit(attacker),
-					X: ex, Y: ey, Z: ez, Actor: shortUnit(attacker),
+					X:     ex, Y: ey, Z: ez, Actor: shortUnit(attacker),
 				})
 			} else if target == "npc_dota_miniboss" {
 				st.allEvents = append(st.allEvents, SpatialEvent{
@@ -672,7 +674,7 @@ func (st *extractorState) registerCallbacks() {
 				st.timeline = append(st.timeline, TimelineMarker{
 					T: rawT, Kind: "tormentor", Team: int32(m.GetAttackerTeam()),
 					Label: "Tormentor slain by " + shortUnit(attacker),
-					X: ex, Y: ey, Z: ez, Actor: shortUnit(attacker),
+					X:     ex, Y: ey, Z: ez, Actor: shortUnit(attacker),
 				})
 			}
 
@@ -713,8 +715,8 @@ func (st *extractorState) registerCallbacks() {
 			})
 			st.timeline = append(st.timeline, TimelineMarker{
 				T: rawT, Kind: "building", Team: int32(m.GetAttackerTeam()),
-				Label:  "Destroyed " + shortUnit(target),
-				X:      ex, Y: ey, Z: ez,
+				Label: "Destroyed " + shortUnit(target),
+				X:     ex, Y: ey, Z: ez,
 				Target: shortUnit(target),
 			})
 
@@ -750,7 +752,7 @@ func (st *extractorState) registerCallbacks() {
 			st.allEvents = append(st.allEvents, SpatialEvent{
 				T: rawT, Type: "teleport",
 				ActorIdx: st.strings.Intern(target),
-				X: ex, Y: ey, Z: ez,
+				X:        ex, Y: ey, Z: ez,
 			})
 
 		case dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_TREE_CUT:
@@ -779,8 +781,8 @@ func (st *extractorState) registerCallbacks() {
 			return nil
 		}
 		st.lastSampleTick = tick
-		st.sampleFrame(rawT)
-		return nil
+		st.frames.err = st.sampleFrame(rawT)
+		return st.frames.err
 	})
 
 	st.registerParticleCallbacks(p)
@@ -893,13 +895,14 @@ func (st *extractorState) readHeroTelemetry(entID, pid, team int32) (nw, lh, dn,
 	return
 }
 
-func (st *extractorState) readHeroItems(e *manta.Entity) []int32 {
-	slots := []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 15, 16}
-	out := make([]int32, len(slots))
-	hasAny := false
-	for i, slot := range slots {
+func (st *extractorState) readHeroItems(e *manta.Entity) Inventory {
+	keys := [...]string{
+		"m_hItems.0000", "m_hItems.0001", "m_hItems.0002", "m_hItems.0003", "m_hItems.0004", "m_hItems.0005",
+		"m_hItems.0006", "m_hItems.0007", "m_hItems.0008", "m_hItems.0015", "m_hItems.0016",
+	}
+	var out Inventory
+	for i, key := range keys {
 		out[i] = -1
-		key := fmt.Sprintf("m_hItems.%04d", slot)
 		h, ok := ReadUint64(e, key)
 		if !ok {
 			continue
@@ -918,11 +921,7 @@ func (st *extractorState) readHeroItems(e *manta.Entity) []int32 {
 		}
 		if name != "" {
 			out[i] = st.strings.Intern(name)
-			hasAny = true
 		}
-	}
-	if !hasAny {
-		return nil
 	}
 	return out
 }
@@ -960,16 +959,17 @@ func (st *extractorState) readHeroAbilities(e *manta.Entity, rawT float64) []Abi
 	return out
 }
 
-func (st *extractorState) sampleFrame(rawT float64) {
-	entities := make([]EntityFrame, 0, len(st.spatial))
+func (st *extractorState) sampleFrame(rawT float64) error {
+	entities := st.frames.entities[:0]
 	var radNW, direNW int32
 
 	// Deterministic entity iteration order
-	ids := make([]int32, 0, len(st.spatial))
+	ids := st.frames.ids[:0]
 	for id := range st.spatial {
 		ids = append(ids, id)
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	slices.Sort(ids)
+	st.frames.ids = ids
 
 	for _, id := range ids {
 		e := st.spatial[id]
@@ -987,14 +987,19 @@ func (st *extractorState) sampleFrame(rawT float64) {
 			alive = 1
 		}
 		// Skip dead creeps/neutrals/wards to keep chunk sizes clean
-		if alive == 0 && kind != "H" && kind != "B" && kind != "K" {
+		if alive == 0 && kind != KindHero && kind != KindBuilding && kind != KindCourier {
 			continue
 		}
 		// Modern Dota pre-creates upcoming neutral/lane spawn waves as hidden units
 		// (m_bIsWaitingToSpawn). They are not on the map yet and must not be rendered.
-		if kind == "N" || kind == "C" || kind == "S" {
+		if kind == KindNeutral || kind == KindCreep || kind == KindSummon {
 			if waiting, okW := e.GetBool("m_bIsWaitingToSpawn"); okW && waiting {
 				continue
+			}
+		}
+		if len(entities) == 0 {
+			if err := st.frames.begin(rawT); err != nil {
+				return err
 			}
 		}
 
@@ -1033,9 +1038,9 @@ func (st *extractorState) sampleFrame(rawT float64) {
 					}
 				}
 			}
-			if kind == "H" || kind == "I" || kind == "C" || kind == "N" || kind == "S" {
+			if kind == KindHero || kind == KindIllusion || kind == KindCreep || kind == KindNeutral || kind == KindSummon {
 				if act != ActivityCast && act != ActivityAttack {
-					if kind == "H" {
+					if kind == KindHero {
 						nk := normHeroKey(name)
 						if ct, okC := st.lastCastAt[nk]; okC && rawT-ct >= 0 && rawT-ct < 0.50 {
 							act = ActivityCast
@@ -1055,17 +1060,17 @@ func (st *extractorState) sampleFrame(rawT float64) {
 		st.updateBounds(x, y, z)
 
 		entName := name
-		if kind == "H" || kind == "I" {
+		if kind == KindHero || kind == KindIllusion {
 			if resolved := st.lookupEntityName(e); strings.HasPrefix(resolved, "npc_dota_hero_") {
 				entName = resolved
 			}
-		} else if kind == "B" {
+		} else if kind == KindBuilding {
 			if resolved := st.lookupEntityName(e); resolved != "" {
 				entName = resolved
 			} else if unitName := st.lookupUnitName(e); unitName != "" {
 				entName = unitName
 			}
-		} else if kind == "N" || kind == "C" || kind == "S" {
+		} else if kind == KindNeutral || kind == KindCreep || kind == KindSummon {
 			if unitName := st.lookupUnitName(e); unitName != "" {
 				entName = unitName
 			} else if resolved := st.lookupEntityName(e); resolved != "" {
@@ -1078,10 +1083,10 @@ func (st *extractorState) sampleFrame(rawT float64) {
 			K:   kind,
 			N:   st.strings.Intern(entName),
 			Tm:  team,
-			X:   x,
-			Y:   y,
-			Z:   z,
-			Yaw: yaw,
+			X:   float32(x),
+			Y:   float32(y),
+			Z:   float32(z),
+			Yaw: float32(yaw),
 			HP:  hp,
 			MHP: mhp,
 			MP:  int32(math.Round(mpF)),
@@ -1093,11 +1098,11 @@ func (st *extractorState) sampleFrame(rawT float64) {
 			Act: act,
 		}
 
-		if kind == "H" {
+		if kind == KindHero {
 			pid, _ := ReadInt32(e, "m_iPlayerID", "m_nPlayerOwnerID")
 			nw, lh, dn, kl, dt, as := st.readHeroTelemetry(id, pid, team)
 			ef.NW, ef.LH, ef.DN, ef.KL, ef.DT, ef.AS = nw, lh, dn, kl, dt, as
-			ef.It = st.readHeroItems(e)
+			ef.It = st.frames.inventoryDelta(id, st.readHeroItems(e))
 			ef.Ab = st.readHeroAbilities(e, rawT)
 			if team == 2 {
 				radNW += nw
@@ -1110,7 +1115,7 @@ func (st *extractorState) sampleFrame(rawT float64) {
 	}
 
 	if len(entities) == 0 {
-		return
+		return nil
 	}
 
 	if radNW > 0 || direNW > 0 {
@@ -1120,14 +1125,16 @@ func (st *extractorState) sampleFrame(rawT float64) {
 		}
 	}
 
-	st.allFrames = append(st.allFrames, Frame{
-		T:        rawT,
+	err := st.frames.append(rawT, framePayload{
 		Day:      st.isDaytime(),
 		TOD:      round1(st.timeOfDay),
 		RScore:   st.radiantScore,
 		DScore:   st.direScore,
 		Entities: entities,
 	})
+	clear(entities)
+	st.frames.entities = entities[:0]
+	return err
 }
 
 func (st *extractorState) finalizeAndWrite() (*Manifest, error) {
@@ -1139,141 +1146,27 @@ func (st *extractorState) finalizeAndWrite() (*Manifest, error) {
 		st.allProjectiles = append(st.allProjectiles, ap.ev)
 	}
 
-	// Particles must be labeled against raw-time ability events before the time shift
-	lastRawT := 0.0
-	if len(st.allFrames) > 0 {
-		lastRawT = st.allFrames[len(st.allFrames)-1].T
-	}
-	particles := st.finalizeParticles(lastRawT)
-
-	// Shift all timestamps to horn-relative match clock (t = rawT - gameStartTime)
+	// Particles must be labeled against raw-time ability events before the time shift.
+	particles := st.finalizeParticles(st.frames.lastRawT)
 	shift := st.gameStartTime
-	if !st.hasGameStart && len(st.allFrames) > 0 {
-		shift = st.allFrames[0].T
+	if !st.hasGameStart {
+		shift = st.frames.firstRawT
 	}
-	for i := range particles {
-		particles[i].T0 = round1(particles[i].T0 - shift)
-		particles[i].T1 = round1(particles[i].T1 - shift)
-	}
-	for i := range st.allFrames {
-		st.allFrames[i].T = round1(st.allFrames[i].T - shift)
-	}
-	for i := range st.allProjectiles {
-		st.allProjectiles[i].TStart = round1(st.allProjectiles[i].TStart - shift)
-		st.allProjectiles[i].TEnd = round1(st.allProjectiles[i].TEnd - shift)
-	}
-	for i := range st.allEvents {
-		st.allEvents[i].T = round1(st.allEvents[i].T - shift)
-	}
-	for i := range st.allPings {
-		st.allPings[i].T = round1(st.allPings[i].T - shift)
-	}
-	for i := range st.allTrees {
-		st.allTrees[i].T = round1(st.allTrees[i].T - shift)
+	var startT, endT float64
+	if st.frames.total > 0 {
+		startT = round1(st.frames.firstRawT - shift)
+		endT = round1(st.frames.lastRawT - shift)
+	} else {
+		st.frames.firstRawT = shift // event-only replay: index relative to t=0
 	}
 	for i := range st.timeline {
 		st.timeline[i].T = round1(st.timeline[i].T - shift)
 	}
-
-	// Sort timeline markers
 	sort.Slice(st.timeline, func(i, j int) bool { return st.timeline[i].T < st.timeline[j].T })
 
-	// Determine start/end time
-	var startT, endT float64
-	if len(st.allFrames) > 0 {
-		startT = st.allFrames[0].T
-		endT = st.allFrames[len(st.allFrames)-1].T
-	}
-
-	// Partition into fixed-duration chunks (e.g. 30 seconds each)
-	chunkSec := float64(st.chunkDurationSec)
-	chunksDir := filepath.Join(st.outDir, "chunks")
-	if err := os.MkdirAll(chunksDir, 0o755); err != nil {
+	chunkEntries, err := st.writeChunks(particles, startT, shift)
+	if err != nil {
 		return nil, err
-	}
-
-	chunkIdxOf := func(t float64) int {
-		idx := int(math.Floor((t - startT) / chunkSec))
-		if idx < 0 {
-			return 0
-		}
-		return idx
-	}
-
-	chunkMap := make(map[int]*Chunk)
-	getChunk := func(idx int) *Chunk {
-		c, ok := chunkMap[idx]
-		if !ok {
-			from := round1(startT + float64(idx)*chunkSec)
-			to := round1(from + chunkSec)
-			c = &Chunk{
-				Index:       idx,
-				From:        from,
-				To:          to,
-				Frames:      make([]Frame, 0, st.chunkDurationSec*st.sampleHz),
-				Projectiles: make([]ProjectileEvent, 0),
-				Events:      make([]SpatialEvent, 0),
-				Pings:       make([]PingEvent, 0),
-				Trees:       make([]TreeEvent, 0),
-				Particles:   make([]ParticleEvent, 0),
-			}
-			chunkMap[idx] = c
-		}
-		return c
-	}
-
-	for _, f := range st.allFrames {
-		c := getChunk(chunkIdxOf(f.T))
-		c.Frames = append(c.Frames, f)
-	}
-	for _, pr := range st.allProjectiles {
-		c := getChunk(chunkIdxOf(pr.TStart))
-		c.Projectiles = append(c.Projectiles, pr)
-	}
-	for _, ev := range st.allEvents {
-		c := getChunk(chunkIdxOf(ev.T))
-		c.Events = append(c.Events, ev)
-	}
-	for _, pg := range st.allPings {
-		c := getChunk(chunkIdxOf(pg.T))
-		c.Pings = append(c.Pings, pg)
-	}
-	for _, tr := range st.allTrees {
-		c := getChunk(chunkIdxOf(tr.T))
-		c.Trees = append(c.Trees, tr)
-	}
-	for _, pe := range particles {
-		if pe.T1 < startT {
-			continue
-		}
-		c := getChunk(chunkIdxOf(pe.T0))
-		c.Particles = append(c.Particles, pe)
-	}
-
-	indices := make([]int, 0, len(chunkMap))
-	for idx := range chunkMap {
-		indices = append(indices, idx)
-	}
-	sort.Ints(indices)
-
-	chunkEntries := make([]ChunkIndexEntry, 0, len(indices))
-	for _, idx := range indices {
-		c := chunkMap[idx]
-		if len(c.Frames) > 0 {
-			c.From = c.Frames[0].T
-			c.To = c.Frames[len(c.Frames)-1].T
-		}
-		fileName := fmt.Sprintf("chunks/chunk_%03d.json.gz", idx)
-		if err := writeGzipJSON(filepath.Join(st.outDir, fileName), c); err != nil {
-			return nil, err
-		}
-		chunkEntries = append(chunkEntries, ChunkIndexEntry{
-			Index:  idx,
-			From:   c.From,
-			To:     c.To,
-			Frames: len(c.Frames),
-			File:   fileName,
-		})
 	}
 
 	// Build hero list sorted by team then slot
@@ -1346,7 +1239,7 @@ func (st *extractorState) finalizeAndWrite() (*Manifest, error) {
 		Timeline:         st.timeline,
 		GoldGraph:        goldGraph,
 		Stats: ReplayStats{
-			TotalFrames:          len(st.allFrames),
+			TotalFrames:          st.frames.total,
 			TotalEntitiesTracked: len(st.seenEnts),
 			ProjectileCount:      len(st.allProjectiles),
 			ParticleCount:        len(particles),
@@ -1364,28 +1257,14 @@ func (st *extractorState) finalizeAndWrite() (*Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(st.outDir, "manifest.json"), manifestBytes, 0o644); err != nil {
+	staged := filepath.Join(st.frames.dir, "manifest.json")
+	if err := os.WriteFile(staged, manifestBytes, 0o644); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(staged, filepath.Join(st.outDir, "manifest.json")); err != nil {
 		return nil, err
 	}
 	return manifest, nil
-}
-
-func writeGzipJSON(path string, v any) error {
-	f, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	gw, err := gzip.NewWriterLevel(f, gzip.BestSpeed)
-	if err != nil {
-		return err
-	}
-	enc := json.NewEncoder(gw)
-	if err := enc.Encode(v); err != nil {
-		_ = gw.Close()
-		return err
-	}
-	return gw.Close()
 }
 
 // openReplayStream inspects magic bytes and returns a streaming raw .dem reader.
@@ -1412,7 +1291,7 @@ func openReplayStream(path string) (io.Reader, func(), string, int64, error) {
 	}
 	// Zstd magic: 28 B5 2F FD (Valve serves zstd even under .dem.bz2 URLs)
 	if len(head) >= 4 && head[0] == 0x28 && head[1] == 0xb5 && head[2] == 0x2f && head[3] == 0xfd {
-		zr, err := zstd.NewReader(br)
+		zr, err := zstd.NewReader(br, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(128<<20))
 		if err != nil {
 			_ = f.Close()
 			return nil, nil, "", 0, err
@@ -1455,46 +1334,9 @@ func main() {
 	outDir := flag.Arg(1)
 
 	started := time.Now()
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "error creating output dir: %v\n", err)
-		os.Exit(1)
-	}
-
-	reader, cleanup, format, size, err := openReplayStream(inputPath)
+	manifest, err := extractReplay(inputPath, outDir, *hz, *chunkSec, *matchID, *demName)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error opening replay: %v\n", err)
-		os.Exit(1)
-	}
-	defer cleanup()
-
-	p, err := manta.NewStreamParser(reader)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error creating manta parser: %v\n", err)
-		os.Exit(1)
-	}
-
-	st := newExtractorState(p, outDir, *hz, *chunkSec, *matchID)
-	st.sourceFormat = format
-	st.demBytes = size
-	if *demName != "" {
-		st.demFile = *demName
-	} else {
-		st.demFile = filepath.Base(inputPath)
-	}
-	st.registerCallbacks()
-
-	if err := p.Start(); err != nil && err != io.EOF {
-		// Some truncated replays still yield valid partial frames; log warning if frames exist.
-		if len(st.allFrames) == 0 {
-			fmt.Fprintf(os.Stderr, "error parsing replay: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Fprintf(os.Stderr, "warning: parser stopped early (%v); writing %d extracted frames\n", err, len(st.allFrames))
-	}
-
-	manifest, err := st.finalizeAndWrite()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error writing 3D replay output: %v\n", err)
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 
@@ -1517,4 +1359,48 @@ func main() {
 	}
 	b, _ := json.Marshal(summary)
 	fmt.Println(string(b))
+}
+
+func extractReplay(inputPath, outDir string, hz, chunkSec int, matchID uint64, demName string) (*Manifest, error) {
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create output dir: %w", err)
+	}
+	reader, cleanup, format, size, err := openReplayStream(inputPath)
+	if err != nil {
+		return nil, fmt.Errorf("open replay: %w", err)
+	}
+	defer cleanup()
+	p, err := manta.NewStreamParser(reader)
+	if err != nil {
+		return nil, fmt.Errorf("create manta parser: %w", err)
+	}
+	st := newExtractorState(p, outDir, hz, chunkSec, matchID)
+	st.frames, err = newFrameSpool(outDir, st.chunkDurationSec)
+	if err != nil {
+		return nil, fmt.Errorf("create frame spool: %w", err)
+	}
+	defer st.frames.close()
+	st.sourceFormat, st.demBytes = format, size
+	st.demFile = demName
+	if demName == "" {
+		st.demFile = filepath.Base(inputPath)
+	}
+	st.registerCallbacks()
+
+	parseErr := p.Start()
+	if st.frames.err != nil {
+		// A disk/encoding failure is not a truncated input demo.
+		return nil, fmt.Errorf("spool replay frames: %w", st.frames.err)
+	}
+	if parseErr != nil && parseErr != io.EOF {
+		if st.frames.total == 0 {
+			return nil, fmt.Errorf("parse replay: %w", parseErr)
+		}
+		fmt.Fprintf(os.Stderr, "warning: parser stopped early (%v); writing %d extracted frames\n", parseErr, st.frames.total)
+	}
+	manifest, err := st.finalizeAndWrite()
+	if err != nil {
+		return nil, fmt.Errorf("write 3D replay output: %w", err)
+	}
+	return manifest, nil
 }

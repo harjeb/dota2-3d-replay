@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Standalone Dota 2 3D Replay Downloader, Full Spatial Extractor & WebGL Replay Engine",
   "scripts": {
-    "build:extractor": "cd extractor && go build -o ../bin/dota3d-extract .",
+    "build:extractor": "node scripts/build-extractor.mjs",
     "build:web": "cd web && npm run build",
     "build": "npm run build:extractor && npm run build:web",
     "dev:server": "node server/index.js",

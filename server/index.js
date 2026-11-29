@@ -14,7 +14,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
 const DATA_DIR = resolve(process.env.REPLAY_DATA_DIR || join(ROOT, 'data'));
 const ASSETS_DIR = resolve(process.env.ASSETS_DIR || join(ROOT, 'assets'));
-const EXTRACTOR_BIN = resolve(process.env.DOTA3D_EXTRACT_BIN || join(ROOT, 'bin', 'dota3d-extract'));
+const EXTRACTOR_NAME = process.platform === 'win32' ? 'dota3d-extract.exe' : 'dota3d-extract';
+const EXTRACTOR_BIN = resolve(process.env.DOTA3D_EXTRACT_BIN || join(ROOT, 'bin', EXTRACTOR_NAME));
 const WEB_DIST = resolve(ROOT, 'web', 'dist');
 const PORT = Number(process.env.PORT || 3456);
 

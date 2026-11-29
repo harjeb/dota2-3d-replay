@@ -1,7 +1,23 @@
 package main
 
 // Schema version for the 3D spatial replay output.
-const SchemaVersion = "dota2-3d-replay/v1"
+const SchemaVersion = "dota2-3d-replay/v2"
+
+// EntityKind codes are part of the v2 wire format. Do not reorder them.
+type EntityKind uint8
+
+const (
+	KindUnknown EntityKind = iota
+	KindHero
+	KindIllusion
+	KindBuilding
+	KindCreep
+	KindNeutral
+	KindWard
+	KindCourier
+	KindSummon
+	KindRune
+)
 
 // Status bitmask flags stored per entity frame.
 const (
@@ -125,39 +141,49 @@ type Manifest struct {
 // AbilitySnap encodes [nameStringIdx, level, cooldownRemainingTenths]
 type AbilitySnap [3]int32
 
-// EntityFrame stores the complete 3D spatial and combat state of a single entity at one frame.
-type EntityFrame struct {
-	ID  int32   `json:"id"`
-	K   string  `json:"k"` // H=hero, I=illusion, B=building, C=creep, N=neutral/roshan, W=ward, K=courier, S=summon, R=rune
-	N   int32   `json:"n"` // index into manifest.stringTable
-	Tm  int32   `json:"tm"`
-	X   float64 `json:"x"`
-	Y   float64 `json:"y"`
-	Z   float64 `json:"z"`
-	Yaw float64 `json:"yaw"`
-	HP  int32   `json:"hp"`
-	MHP int32   `json:"mhp"`
-	MP  int32   `json:"mp,omitempty"`
-	MMP int32   `json:"mmp,omitempty"`
-	Lv  int32   `json:"lv,omitempty"`
-	Al  uint8   `json:"al"`
-	Vis uint32  `json:"vis,omitempty"` // m_iTaggedAsVisibleByTeam bitmask
-	St  uint32  `json:"st,omitempty"`  // Status bitmask
-	Act uint8   `json:"act,omitempty"` // Activity hint
+// Inventory holds item string indices for the 6 inventory, 3 backpack, TP and neutral slots.
+// -1 means empty.
+type Inventory [11]int32
 
-	// Hero-specific telemetry (present for K == "H")
+// EntityFrame stores the spatial and combat state of one entity, with inventory deltas.
+type EntityFrame struct {
+	ID  int32      `json:"id"`
+	K   EntityKind `json:"k"`
+	N   int32      `json:"n"` // index into manifest.stringTable
+	Tm  int32      `json:"tm"`
+	X   float32    `json:"x"`
+	Y   float32    `json:"y"`
+	Z   float32    `json:"z"`
+	Yaw float32    `json:"yaw"`
+	HP  int32      `json:"hp"`
+	MHP int32      `json:"mhp"`
+	MP  int32      `json:"mp,omitempty"`
+	MMP int32      `json:"mmp,omitempty"`
+	Lv  int32      `json:"lv,omitempty"`
+	Al  uint8      `json:"al"`
+	Vis uint32     `json:"vis,omitempty"` // m_iTaggedAsVisibleByTeam bitmask
+	St  uint32     `json:"st,omitempty"`  // Status bitmask
+	Act uint8      `json:"act,omitempty"` // Activity hint
+
+	// Hero-specific telemetry
 	NW int32         `json:"nw,omitempty"`
 	LH int32         `json:"lh,omitempty"`
 	DN int32         `json:"dn,omitempty"`
 	KL int32         `json:"kl,omitempty"`
 	DT int32         `json:"dt,omitempty"`
 	AS int32         `json:"as,omitempty"`
-	It []int32       `json:"it,omitempty"` // inventory/backpack/tp/neutral item string indices
+	It *Inventory    `json:"it,omitempty"` // present on first appearance in each chunk and on change
 	Ab []AbilitySnap `json:"ab,omitempty"` // [abilityNameIdx, level, cdTenths]
 }
 
 type Frame struct {
-	T        float64       `json:"t"`
+	T float64 `json:"t"`
+	framePayload
+}
+
+// framePayload is spooled separately from the raw time so the horn offset can be
+// applied when publishing chunks without decoding the full entity JSON again.
+type framePayload struct {
 	Day      bool          `json:"day"`
 	TOD      float64       `json:"tod"`
 	RScore   int32         `json:"rScore"`
@@ -244,10 +270,14 @@ type ParticleEvent struct {
 }
 
 type Chunk struct {
+	Frames []Frame `json:"frames"`
+	chunkMetadata
+}
+
+type chunkMetadata struct {
 	Index       int               `json:"index"`
 	From        float64           `json:"from"`
 	To          float64           `json:"to"`
-	Frames      []Frame           `json:"frames"`
 	Projectiles []ProjectileEvent `json:"projectiles"`
 	Events      []SpatialEvent    `json:"events"`
 	Pings       []PingEvent       `json:"pings"`

@@ -259,7 +259,7 @@ func HandleToEntityIndex(handle uint64) int32 {
 }
 
 // ClassifyEntity determines the 3D replay entity kind and clean name from a Source 2 class name.
-func ClassifyEntity(e *manta.Entity) (kind string, name string, ok bool) {
+func ClassifyEntity(e *manta.Entity) (kind EntityKind, name string, ok bool) {
 	cls := e.GetClassName()
 	switch {
 	case strings.HasPrefix(cls, "CDOTA_Unit_Hero_"):
@@ -267,46 +267,46 @@ func ClassifyEntity(e *manta.Entity) (kind string, name string, ok bool) {
 		// Check if illusion via m_hReplicatingOtherHeroModel (valid entity handle points to source hero;
 		// real heroes carry invalid CHandle 0xFFFFFF / 0xFFFFFFFF / 0x3FFF).
 		if rep, okRep := ReadUint64(e, "m_hReplicatingOtherHeroModel"); okRep && HandleToEntityIndex(rep) > 0 {
-			return "I", "npc_dota_hero_" + heroSuffix, true
+			return KindIllusion, "npc_dota_hero_" + heroSuffix, true
 		}
-		return "H", "npc_dota_hero_" + heroSuffix, true
+		return KindHero, "npc_dota_hero_" + heroSuffix, true
 
 	case cls == "CDOTA_BaseNPC_Tower":
-		return "B", resolveUnitName(e, "dota_tower"), true
+		return KindBuilding, resolveUnitName(e, "dota_tower"), true
 	case cls == "CDOTA_BaseNPC_Barracks":
-		return "B", resolveUnitName(e, "dota_barracks"), true
+		return KindBuilding, resolveUnitName(e, "dota_barracks"), true
 	case cls == "CDOTA_BaseNPC_Fort":
-		return "B", resolveUnitName(e, "dota_ancient"), true
+		return KindBuilding, resolveUnitName(e, "dota_ancient"), true
 	case cls == "CDOTA_Unit_Fountain":
-		return "B", "dota_fountain", true
+		return KindBuilding, "dota_fountain", true
 	case cls == "CDOTA_BaseNPC_Watch_Tower":
-		return "B", "dota_outpost", true
+		return KindBuilding, "dota_outpost", true
 	case cls == "CDOTA_BaseNPC_LotusPool" || cls == "CDOTA_BaseNPC_Twin_Gate":
-		return "B", strings.ToLower(strings.TrimPrefix(cls, "CDOTA_BaseNPC_")), true
+		return KindBuilding, strings.ToLower(strings.TrimPrefix(cls, "CDOTA_BaseNPC_")), true
 	case cls == "CDOTA_BaseNPC_Building":
-		return "B", resolveUnitName(e, "dota_building"), true
+		return KindBuilding, resolveUnitName(e, "dota_building"), true
 
 	case cls == "CDOTA_BaseNPC_Creep_Lane" || cls == "CDOTA_BaseNPC_Creep_Siege":
-		return "C", resolveUnitName(e, strings.ToLower(strings.TrimPrefix(cls, "CDOTA_BaseNPC_"))), true
+		return KindCreep, resolveUnitName(e, strings.ToLower(strings.TrimPrefix(cls, "CDOTA_BaseNPC_"))), true
 
 	case cls == "CDOTA_Unit_Roshan":
-		return "N", "npc_dota_roshan", true
+		return KindNeutral, "npc_dota_roshan", true
 	case cls == "CDOTA_Unit_Miniboss":
-		return "N", "npc_dota_miniboss", true
+		return KindNeutral, "npc_dota_miniboss", true
 	case cls == "CDOTA_BaseNPC_Creep_Neutral":
-		return "N", resolveUnitName(e, "npc_dota_neutral"), true
+		return KindNeutral, resolveUnitName(e, "npc_dota_neutral"), true
 
 	case cls == "CDOTA_NPC_Observer_Ward":
-		return "W", "observer_ward", true
+		return KindWard, "observer_ward", true
 	case cls == "CDOTA_NPC_Observer_Ward_TrueSight":
-		return "W", "sentry_ward", true
+		return KindWard, "sentry_ward", true
 
 	case cls == "CDOTA_Unit_Courier":
-		return "K", "npc_dota_courier", true
+		return KindCourier, "npc_dota_courier", true
 
 	case cls == "CDOTA_Item_Rune":
 		runeType, _ := ReadInt32(e, "m_iRuneType")
-		return "R", runeTypeName(runeType), true
+		return KindRune, runeTypeName(runeType), true
 
 	case cls == "CDOTA_BaseNPC_Creep" ||
 		cls == "CDOTA_BaseNPC_Additive" ||
@@ -317,9 +317,9 @@ func ClassifyEntity(e *manta.Entity) (kind string, name string, ok bool) {
 		cls == "CDOTA_BaseNPC_ShadowShaman_SerpentWard" ||
 		cls == "CDOTA_Unit_Undying_Tombstone" ||
 		cls == "CDOTA_BaseNPC_Invoker_Forged_Spirit":
-		return "S", resolveUnitName(e, strings.ToLower(strings.TrimPrefix(cls, "CDOTA_"))), true
+		return KindSummon, resolveUnitName(e, strings.ToLower(strings.TrimPrefix(cls, "CDOTA_"))), true
 	}
-	return "", "", false
+	return KindUnknown, "", false
 }
 
 func resolveUnitName(e *manta.Entity, fallback string) string {

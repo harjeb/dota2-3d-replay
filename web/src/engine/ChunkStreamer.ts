@@ -1,3 +1,4 @@
+import { decodeReplayChunk, type WireReplayChunk } from './decodeReplayChunk';
 import type { ReplayChunk, ReplayManifest } from './types';
 
 /**
@@ -64,7 +65,7 @@ export class ChunkStreamer {
     const p = fetch(url)
       .then(async (res) => {
         if (!res.ok) return null;
-        const data = (await res.json()) as ReplayChunk;
+        const data = decodeReplayChunk((await res.json()) as WireReplayChunk, this.manifest.schema);
         this.putCache(index, data);
         this.onChunkLoaded?.();
         return data;
