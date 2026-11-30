@@ -200,8 +200,9 @@ node scripts/check-cdn.mjs https://cdn.example.com
 
 ```nginx
 # 正确：浏览器直接去 CDN，流量不过源站
+# 注意去掉 /assets 前缀——对象键是 map/map.glb，没有 assets/ 这一段
 location /assets/ {
-    return 301 https://cdn.example.com$request_uri;
+    rewrite ^/assets/(.*)$ https://cdn.example.com/$1 permanent;
 }
 ```
 
@@ -211,6 +212,22 @@ location /assets/ {
     proxy_pass https://cdn.example.com/;
 }
 ```
+
+```nginx
+# 也错：对象键没有 assets/ 前缀，这样会请求 /assets/map/map.glb 并全部 404
+location /assets/ {
+    return 301 https://cdn.example.com$request_uri;
+}
+```
+
+两种 URL 形式不要混淆：
+
+| 用途 | 形式 |
+|---|---|
+| 上传/管理（需 SigV4 签名）| `https://<ACCOUNT_ID>.r2.cloudflarestorage.com/<bucket>/<key>` |
+| 浏览器访问（公开，无签名）| `https://<公开域名>/<key>`，**不含 bucket 名** |
+
+S3 端点直接给浏览器用会返回 `400 Bad Request`，因为它要求每个请求带签名。
 
 301 会被浏览器缓存，同一个资源下次连这一跳都省了。
 
