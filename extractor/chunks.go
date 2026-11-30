@@ -2,8 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 )
 
@@ -71,19 +69,19 @@ func (st *extractorState) writeChunks(particles []ParticleEvent, startT, shift f
 	}
 	slices.Sort(indices)
 	entries := make([]ChunkIndexEntry, 0, len(indices))
-	w := newChunkWriter()
-	staged := filepath.Join(s.dir, "chunks")
-	if err := os.Mkdir(staged, 0o755); err != nil {
+	w := newChunkWriter(st.store)
+	staged := joinSlash(s.dir, "chunks")
+	if err := st.store.MkdirAll(staged); err != nil {
 		return nil, err
 	}
 	for _, idx := range indices {
 		c := chunks[idx]
 		name := fmt.Sprintf("chunk_%03d.json.gz", idx)
-		if err := w.write(filepath.Join(staged, name), c, s, shift); err != nil {
+		if err := w.write(joinSlash(staged, name), c, s, shift); err != nil {
 			return nil, fmt.Errorf("chunk %d: %w", idx, err)
 		}
 		if s.counts[idx] > 0 {
-			if err := os.Remove(s.path(idx)); err != nil {
+			if err := st.store.Remove(s.path(idx)); err != nil {
 				return nil, err
 			}
 		}
@@ -91,11 +89,11 @@ func (st *extractorState) writeChunks(particles []ParticleEvent, startT, shift f
 			Index: idx, From: c.From, To: c.To, Frames: s.counts[idx], File: "chunks/" + name,
 		})
 	}
-	if err := os.MkdirAll(filepath.Join(st.outDir, "chunks"), 0o755); err != nil {
+	if err := st.store.MkdirAll(joinSlash(st.outDir, "chunks")); err != nil {
 		return nil, err
 	}
 	for _, entry := range entries {
-		if err := os.Rename(filepath.Join(s.dir, entry.File), filepath.Join(st.outDir, entry.File)); err != nil {
+		if err := st.store.Rename(joinSlash(s.dir, entry.File), joinSlash(st.outDir, entry.File)); err != nil {
 			return nil, err
 		}
 	}

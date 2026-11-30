@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
-	"path/filepath"
 	"strconv"
 )
 
@@ -19,10 +17,11 @@ import (
 // 30-second window. Only small per-window counters survive in memory. Late
 // events and the final horn offset are merged on a sequential read of each window.
 type frameSpool struct {
+	store   outputStore
 	dir     string
 	seconds float64
 	active  int
-	file    *os.File
+	file    io.WriteCloser
 	writer  *bufio.Writer
 	encoded bytes.Buffer
 	encoder *json.Encoder
@@ -37,12 +36,13 @@ type frameSpool struct {
 	err         error
 }
 
-func newFrameSpool(outDir string, chunkSec int) (*frameSpool, error) {
-	dir, err := os.MkdirTemp(outDir, ".extract-frames-")
+func newFrameSpool(store outputStore, outDir string, chunkSec int) (*frameSpool, error) {
+	dir, err := store.MkdirTemp(outDir, ".extract-frames-")
 	if err != nil {
 		return nil, err
 	}
 	s := &frameSpool{
+		store:       store,
 		dir:         dir,
 		seconds:     float64(chunkSec),
 		writer:      bufio.NewWriterSize(io.Discard, 256*1024),
@@ -56,8 +56,9 @@ func newFrameSpool(outDir string, chunkSec int) (*frameSpool, error) {
 func (s *frameSpool) close() {
 	if s.file != nil {
 		_ = s.file.Close()
+		s.file = nil
 	}
-	_ = os.RemoveAll(s.dir)
+	_ = s.store.RemoveAll(s.dir)
 }
 
 func (s *frameSpool) indexOf(rawT float64) int {
@@ -65,7 +66,7 @@ func (s *frameSpool) indexOf(rawT float64) int {
 }
 
 func (s *frameSpool) path(index int) string {
-	return filepath.Join(s.dir, fmt.Sprintf("frames_%03d.tmp", index))
+	return joinSlash(s.dir, fmt.Sprintf("frames_%03d.tmp", index))
 }
 
 func (s *frameSpool) flush() error {
@@ -89,7 +90,7 @@ func (s *frameSpool) begin(rawT float64) error {
 		return err
 	}
 	// Append also handles a replay whose raw clock briefly moves backwards.
-	f, err := os.OpenFile(s.path(index), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := s.store.OpenAppend(s.path(index))
 	if err != nil {
 		return err
 	}
@@ -134,18 +135,19 @@ func (s *frameSpool) append(rawT float64, f framePayload) error {
 // frames are copied straight into gzip while injecting their match-clock time.
 // Chunk metadata comes after frames on the wire because From/To are then known.
 type chunkWriter struct {
+	store   outputStore
 	gzip    *gzip.Writer
 	reader  *bufio.Reader
 	payload []byte
 }
 
-func newChunkWriter() *chunkWriter {
+func newChunkWriter(store outputStore) *chunkWriter {
 	gw, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
-	return &chunkWriter{gzip: gw, reader: bufio.NewReaderSize(bytes.NewReader(nil), 256*1024)}
+	return &chunkWriter{store: store, gzip: gw, reader: bufio.NewReaderSize(bytes.NewReader(nil), 256*1024)}
 }
 
 func (w *chunkWriter) write(path string, c *chunkMetadata, s *frameSpool, shift float64) (err error) {
-	out, err := os.Create(path)
+	out, err := w.store.Create(path)
 	if err != nil {
 		return err
 	}
@@ -173,7 +175,7 @@ func (w *chunkWriter) write(path string, c *chunkMetadata, s *frameSpool, shift 
 }
 
 func (w *chunkWriter) copyFrames(c *chunkMetadata, path string, count int, shift float64) error {
-	in, err := os.Open(path)
+	in, err := w.store.Open(path)
 	if err != nil {
 		return err
 	}

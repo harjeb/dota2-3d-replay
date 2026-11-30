@@ -29,8 +29,8 @@ func readTestChunk(t *testing.T, dir string, e ChunkIndexEntry) Chunk {
 
 func TestStreamFramesWithLateHornAndEvents(t *testing.T) {
 	dir := t.TempDir()
-	st := newExtractorState(nil, dir, 5, 30, 0)
-	s, err := newFrameSpool(dir, st.chunkDurationSec)
+	st := newExtractorState(nil, osStore{}, dir, 5, 30, 0)
+	s, err := newFrameSpool(osStore{}, dir, st.chunkDurationSec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,8 +107,8 @@ func TestStreamFramesWithLateHornAndEvents(t *testing.T) {
 
 func TestStreamWithoutHornAndWithClockRegression(t *testing.T) {
 	dir := t.TempDir()
-	st := newExtractorState(nil, dir, 5, 30, 0)
-	s, err := newFrameSpool(dir, st.chunkDurationSec)
+	st := newExtractorState(nil, osStore{}, dir, 5, 30, 0)
+	s, err := newFrameSpool(osStore{}, dir, st.chunkDurationSec)
 	if err != nil {
 		t.Fatal(err)
 	}

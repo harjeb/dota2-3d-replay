@@ -56,6 +56,7 @@ type activeProjectile struct {
 type extractorState struct {
 	parser           *manta.Parser
 	strings          *stringInterner
+	store            outputStore
 	outDir           string
 	sampleHz         int
 	chunkDurationSec int
@@ -127,9 +128,14 @@ type extractorState struct {
 	sourceFormat   string
 	demFile        string
 	demBytes       int64
+
+	// onProgress, when set, receives the current match clock during parsing. The wasm host
+	// uses it to report progress; the CLI leaves it nil.
+	onProgress    func(gameSeconds float64)
+	progressTicks uint32
 }
 
-func newExtractorState(p *manta.Parser, outDir string, sampleHz, chunkSec int, matchID uint64) *extractorState {
+func newExtractorState(p *manta.Parser, store outputStore, outDir string, sampleHz, chunkSec int, matchID uint64) *extractorState {
 	if sampleHz < 1 {
 		sampleHz = 5
 	}
@@ -142,6 +148,7 @@ func newExtractorState(p *manta.Parser, outDir string, sampleHz, chunkSec int, m
 	return &extractorState{
 		parser:            p,
 		strings:           newStringInterner(),
+		store:             store,
 		outDir:            outDir,
 		sampleHz:          sampleHz,
 		chunkDurationSec:  chunkSec,
@@ -960,6 +967,14 @@ func (st *extractorState) readHeroAbilities(e *manta.Entity, rawT float64) []Abi
 }
 
 func (st *extractorState) sampleFrame(rawT float64) error {
+	// Report the match clock occasionally: crossing into JS is cheap next to a frame, but
+	// not free, so keep it coarse (roughly every 6 seconds of replay at 5 Hz).
+	if st.onProgress != nil {
+		st.progressTicks++
+		if st.progressTicks%32 == 0 {
+			st.onProgress(math.Max(0, rawT-st.gameStartTime))
+		}
+	}
 	entities := st.frames.entities[:0]
 	var radNW, direNW int32
 
@@ -1257,17 +1272,17 @@ func (st *extractorState) finalizeAndWrite() (*Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	staged := filepath.Join(st.frames.dir, "manifest.json")
-	if err := os.WriteFile(staged, manifestBytes, 0o644); err != nil {
+	staged := joinSlash(st.frames.dir, "manifest.json")
+	if err := writeAllTo(st.store, staged, manifestBytes); err != nil {
 		return nil, err
 	}
-	if err := os.Rename(staged, filepath.Join(st.outDir, "manifest.json")); err != nil {
+	if err := st.store.Rename(staged, joinSlash(st.outDir, "manifest.json")); err != nil {
 		return nil, err
 	}
 	return manifest, nil
 }
 
-// openReplayStream inspects magic bytes and returns a streaming raw .dem reader.
+// openReplayStream inspects magic bytes on disk and returns a streaming raw .dem reader.
 func openReplayStream(path string) (io.Reader, func(), string, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -1279,30 +1294,38 @@ func openReplayStream(path string) (io.Reader, func(), string, int64, error) {
 		return nil, nil, "", 0, err
 	}
 	br := bufio.NewReaderSize(f, 256*1024)
+	reader, cleanup, format, size, err := sniffReplayStream(br, info.Size())
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, "", 0, err
+	}
+	return reader, func() { cleanup(); _ = f.Close() }, format, size, nil
+}
+
+// sniffReplayStream detects the container format from the first bytes and wraps the reader
+// accordingly. Shared by the on-disk CLI path and the in-memory WebAssembly path.
+func sniffReplayStream(br *bufio.Reader, size int64) (io.Reader, func(), string, int64, error) {
 	head, err := br.Peek(8)
 	if err != nil && err != io.EOF {
-		_ = f.Close()
 		return nil, nil, "", 0, err
 	}
 
 	// Raw Source 2 demo: "PBDEMS2\x00"
 	if len(head) >= 8 && string(head[:8]) == "PBDEMS2\x00" {
-		return br, func() { _ = f.Close() }, "raw", info.Size(), nil
+		return br, func() {}, "raw", size, nil
 	}
 	// Zstd magic: 28 B5 2F FD (Valve serves zstd even under .dem.bz2 URLs)
 	if len(head) >= 4 && head[0] == 0x28 && head[1] == 0xb5 && head[2] == 0x2f && head[3] == 0xfd {
 		zr, err := zstd.NewReader(br, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(128<<20))
 		if err != nil {
-			_ = f.Close()
 			return nil, nil, "", 0, err
 		}
-		return zr, func() { zr.Close(); _ = f.Close() }, "zstd", info.Size(), nil
+		return zr, func() { zr.Close() }, "zstd", size, nil
 	}
 	// Bzip2 magic: "BZh[1-9]"
 	if len(head) >= 4 && head[0] == 'B' && head[1] == 'Z' && head[2] == 'h' && head[3] >= '1' && head[3] <= '9' {
-		return bzip2.NewReader(br), func() { _ = f.Close() }, "bz2", info.Size(), nil
+		return bzip2.NewReader(br), func() {}, "bz2", size, nil
 	}
-	_ = f.Close()
 	return nil, nil, "", 0, fmt.Errorf("unrecognized replay format (expected PBDEMS2 .dem, zstd, or bzip2)")
 }
 
@@ -1319,28 +1342,43 @@ func ternary[T any](cond bool, a, b T) T {
 	return b
 }
 
-func main() {
-	hz := flag.Int("hz", 5, "spatial sampling rate in Hz (1..30)")
-	chunkSec := flag.Int("chunk-sec", 30, "duration per compressed chunk in seconds")
-	matchID := flag.Uint64("match-id", 0, "optional match id override")
-	demName := flag.String("dem-name", "", "original preserved replay filename recorded in manifest")
-	flag.Parse()
-
-	if flag.NArg() < 2 {
-		fmt.Fprintf(os.Stderr, "Usage: dota3d-extract [--hz 5] [--chunk-sec 30] [--match-id ID] <input.dem|.dem.bz2|.dem.zst> <output-dir>\n")
-		os.Exit(2)
+// runCLI parses command-line arguments and runs one extraction.
+//
+// It returns a process exit code instead of calling os.Exit so the WebAssembly build can
+// reuse the same flag surface without a process to exit.
+func runCLI(args []string) int {
+	fs := flag.NewFlagSet("dota3d-extract", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	hz := fs.Int("hz", 5, "spatial sampling rate in Hz (1..30)")
+	chunkSec := fs.Int("chunk-sec", 30, "duration per compressed chunk in seconds")
+	matchID := fs.Uint64("match-id", 0, "optional match id override")
+	demName := fs.String("dem-name", "", "original preserved replay filename recorded in manifest")
+	if err := fs.Parse(args); err != nil {
+		return 2
 	}
-	inputPath := flag.Arg(0)
-	outDir := flag.Arg(1)
+
+	if fs.NArg() < 2 {
+		fmt.Fprintf(os.Stderr, "Usage: dota3d-extract [--hz 5] [--chunk-sec 30] [--match-id ID] <input.dem|.dem.bz2|.dem.zst> <output-dir>\n")
+		return 2
+	}
+	inputPath := fs.Arg(0)
+	outDir := fs.Arg(1)
 
 	started := time.Now()
 	manifest, err := extractReplay(inputPath, outDir, *hz, *chunkSec, *matchID, *demName)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return 1
 	}
 
-	summary := map[string]any{
+	b, _ := json.Marshal(summarize(manifest, time.Since(started)))
+	fmt.Println(string(b))
+	return 0
+}
+
+// summarize builds the one-line JSON the CLI prints and the wasm host receives.
+func summarize(manifest *Manifest, elapsed time.Duration) map[string]any {
+	return map[string]any{
 		"ok":          true,
 		"match_id":    manifest.MatchID,
 		"map_name":    manifest.MapName,
@@ -1355,36 +1393,54 @@ func main() {
 		"trees":       manifest.Stats.TreeEventCount,
 		"has_full_3d": manifest.HasFull3D,
 		"has_vision":  manifest.HasVisionMask,
-		"elapsed_ms":  time.Since(started).Milliseconds(),
+		"elapsed_ms":  elapsed.Milliseconds(),
 	}
-	b, _ := json.Marshal(summary)
-	fmt.Println(string(b))
 }
 
 func extractReplay(inputPath, outDir string, hz, chunkSec int, matchID uint64, demName string) (*Manifest, error) {
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		return nil, fmt.Errorf("create output dir: %w", err)
-	}
 	reader, cleanup, format, size, err := openReplayStream(inputPath)
 	if err != nil {
 		return nil, fmt.Errorf("open replay: %w", err)
 	}
 	defer cleanup()
+	if demName == "" {
+		demName = filepath.Base(inputPath)
+	}
+	return extractStream(reader, format, size, outDir, osStore{}, hz, chunkSec, matchID, demName, nil)
+}
+
+// extractStream runs a full extraction against an already-opened replay stream, writing all
+// output through `store`.
+//
+// The CLI passes an osStore over a real directory; the WebAssembly build passes a memStore,
+// so the same code path runs inside a browser tab with no filesystem at all.
+func extractStream(
+	reader io.Reader,
+	format string,
+	size int64,
+	outDir string,
+	store outputStore,
+	hz, chunkSec int,
+	matchID uint64,
+	demName string,
+	onProgress func(gameSeconds float64),
+) (*Manifest, error) {
+	if err := store.MkdirAll(outDir); err != nil {
+		return nil, fmt.Errorf("create output dir: %w", err)
+	}
 	p, err := manta.NewStreamParser(reader)
 	if err != nil {
 		return nil, fmt.Errorf("create manta parser: %w", err)
 	}
-	st := newExtractorState(p, outDir, hz, chunkSec, matchID)
-	st.frames, err = newFrameSpool(outDir, st.chunkDurationSec)
+	st := newExtractorState(p, store, outDir, hz, chunkSec, matchID)
+	st.onProgress = onProgress
+	st.frames, err = newFrameSpool(store, outDir, st.chunkDurationSec)
 	if err != nil {
 		return nil, fmt.Errorf("create frame spool: %w", err)
 	}
 	defer st.frames.close()
 	st.sourceFormat, st.demBytes = format, size
 	st.demFile = demName
-	if demName == "" {
-		st.demFile = filepath.Base(inputPath)
-	}
 	st.registerCallbacks()
 
 	parseErr := p.Start()
