@@ -1,4 +1,4 @@
-import { Download, FileArchive, Play, Upload, X } from 'lucide-react';
+import { Download, FileArchive, Link2, Play, Upload, X } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   formatClock,
@@ -44,6 +44,8 @@ export const ReplayLibraryModal: React.FC<Props> = ({
   const [parseMode, setParseMode] = useState<'browser' | 'server'>(localSupported ? 'browser' : 'server');
   const [localProgress, setLocalProgress] = useState<LocalExtractProgress | null>(null);
   const [busy, setBusy] = useState(false);
+  const [directLink, setDirectLink] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   const replaySource = useRef(createReplaySource()).current;
   const extractorRef = useRef<LocalExtractor | null>(null);
 
@@ -139,6 +141,33 @@ export const ReplayLibraryModal: React.FC<Props> = ({
       attachJob(started);
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  /**
+   * Resolves the official replay URL and shows it to the user instead of proxying the bytes.
+   * Costs the server nothing beyond the lookup, but the user has to fetch the file themselves
+   * and then drop it into the library.
+   */
+  const handleResolveLink = async () => {
+    setErrMsg(null);
+    setDirectLink(null);
+    try {
+      const found = await resolveReplay(matchId.trim(), directUrl.trim() || undefined);
+      setDirectLink(found.url);
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const copyDirectLink = async () => {
+    if (!directLink) return;
+    try {
+      await navigator.clipboard.writeText(directLink);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // clipboard can be blocked (insecure context / permissions); the text is selectable anyway
     }
   };
 
@@ -271,7 +300,52 @@ export const ReplayLibraryModal: React.FC<Props> = ({
                       : 'Download & Parse'}
                 </span>
               </button>
+              <button
+                type="button"
+                className="hud-btn"
+                disabled={!matchId.trim() || busy}
+                onClick={() => void handleResolveLink()}
+                title={
+                  lang === 'zh'
+                    ? '只查出官方直链，回放字节不经过服务器'
+                    : 'Resolve the official URL only; no replay bytes touch the server'
+                }
+              >
+                <Link2 size={14} />
+                <span>{lang === 'zh' ? '只取直链' : 'Get Link'}</span>
+              </button>
             </div>
+            {directLink && (
+              <div className="section-block" style={{ marginTop: 8, padding: '8px 10px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span className="hint-text" style={{ margin: 0 }}>
+                    {lang === 'zh'
+                      ? '官方直链（用下载工具抓取，比服务器代理省带宽）'
+                      : 'Official URL — fetch it with your own download tool'}
+                  </span>
+                  <button type="button" className="hud-btn" onClick={() => void copyDirectLink()}>
+                    <span>{copied ? (lang === 'zh' ? '已复制' : 'Copied') : lang === 'zh' ? '复制' : 'Copy'}</span>
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  readOnly
+                  className="text-input mono"
+                  style={{ marginTop: 6, fontSize: 11 }}
+                  value={directLink}
+                  onFocus={(e) => e.currentTarget.select()}
+                />
+                <p className="hint-text" style={{ margin: '6px 0 0' }}>
+                  {parseMode === 'browser'
+                    ? lang === 'zh'
+                      ? '下载完成后把文件拖到下面的区域：解析在本浏览器里完成，全程不占服务器带宽。'
+                      : 'When the download finishes, drop the file in the zone below — parsing happens in this browser, costing the server nothing.'
+                    : lang === 'zh'
+                      ? '下载完成后用下面的区域上传：服务器负责解析，上传流量仍会经过服务器。'
+                      : 'When the download finishes, upload it below — the server parses it, so the upload still crosses the server.'}
+                </p>
+              </div>
+            )}
             <input
               type="text"
               className="text-input mono"

@@ -276,8 +276,31 @@ node scripts/make-asset-stubs.mjs --root /path/to/your/assets --out assets-stubs
 
 这样源站的磁盘占用从 2.4 GB 降到几百 KB，而清单完全正确。
 
-## 8. 验证清单
+## 8. 让用户自己下载回放（最省带宽）
 
+服务器代理回放是唯一还占用源站带宽的大头（每场 35–100 MB，双向）。如果带宽紧张，可以改成**只给用户直链、让用户自己下载**：
+
+界面上「只取直链」按钮背后的端点就是它：
+
+```bash
+curl -s "localhost:3456/api/replay/resolve?matchId=9103756331"
+# {"ok":true,"matchId":"9103756331","url":"http://replay413.dota2.com.cn/570/9103756331_53267123.dem.bz2","source":"opendota"}
+```
+
+拿到 URL 后用户用下载工具取文件，再拖进页面 —— 解析在浏览器里完成，**服务器只消耗一次查询（几百字节）**。
+
+实测这条链路是通的：
+
+| | 结果 |
+|---|---|
+| `replay413.dota2.com.cn`（完美世界中国节点）| **200 / 33.0 MB** ✅ |
+| `replay154.valve.net`（集群不对）| 404 |
+
+**为什么不能做得更自动**：浏览器无法直接 fetch 这些回放（Valve 回放边缘只支持 HTTP、且不发 CORS 头，HTTPS 页面会被混合内容拦掉），所以"全自动"就必须经过服务器代理。要么省带宽、要么省事，二选一。
+
+建议**两个入口都留着**：默认走代理（方便），带宽吃紧时引导用户用直链 + 本地上传。
+
+## 9. 验证清单
 ```bash
 curl -s localhost:3456/api/health            # ok=true, extractorReady=true
 curl -s localhost:3456/api/replays           # 首次为空 {"replays":[]}，下载一场后才有内容
@@ -299,7 +322,7 @@ curl -s "localhost:3456/api/replay/resolve?matchId=abc"            # 400 invalid
 
 浏览器打开后：3D 地图加载 → 选择一场已下载的回放 → 拖动时间轴应看到英雄、小兵、技能特效（粒子），以及英雄技能与物品的冷却扫描。
 
-## 9. 容量规划
+## 10. 容量规划
 
 | 项 | 单场（35 分钟，15 Hz 推荐值） |
 |---|---|
@@ -311,7 +334,7 @@ curl -s "localhost:3456/api/replay/resolve?matchId=abc"            # 400 invalid
 
 长期归档建议定期把 `data/replays/<id>/chunks/` 转移到对象存储，本地只保留最近 N 天；`data/replays/` 会随场次线性增长。
 
-## 10. 常见问题
+## 11. 常见问题
 
 **`extractorReady: false`**
 `bin/dota3d-extract` 不存在或无执行权限：`chmod +x bin/dota3d-extract`。
