@@ -36,3 +36,6 @@ dist-package/
 *.log
 __pycache__/
 *.pyc
+
+# Scratch files written by the local tooling environment
+.netres/

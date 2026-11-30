@@ -124,7 +124,11 @@ type Manifest struct {
 	Duration         float64              `json:"duration"`
 	GameStartRaw     float64              `json:"gameStartRaw"`
 	TickInterval     float64              `json:"tickInterval"`
-	SampleHz         int                  `json:"sampleHz"`
+	// SampleHz is the rate actually written, capped by the replay's tick rate.
+	SampleHz int `json:"sampleHz"`
+	// RequestedHz is what the caller asked for; it differs from SampleHz when the request
+	// exceeded the demo's snapshot rate (e.g. 60 Hz on a 30 tick/s replay).
+	RequestedHz      int                  `json:"requestedHz,omitempty"`
 	ChunkDurationSec int                  `json:"chunkDurationSec"`
 	HasFull3D        bool                 `json:"hasFull3D"`
 	HasVisionMask    bool                 `json:"hasVisionMask"`

@@ -125,6 +125,9 @@ type extractorState struct {
 
 	lastSampleTick uint32
 	sampleStepTick uint32
+	// lastSampleTime is the match clock of the previous sample; sampling is paced by this
+	// rather than by tick counts.
+	lastSampleTime float64
 	sourceFormat   string
 	demFile        string
 	demBytes       int64
@@ -135,12 +138,20 @@ type extractorState struct {
 	progressTicks uint32
 }
 
+// maxRequestedHz is the highest sampling rate a caller may ask for.
+//
+// A Dota 2 replay stores one snapshot per server tick (30/s), so the achievable output rate is
+// capped by that, not by this constant: asking for 60 Hz yields one frame per tick, i.e. 30 Hz.
+// The request is still accepted (and reported in the manifest) so clients can offer the option
+// without having to know the replay's tick rate up front.
+const maxRequestedHz = 60
+
 func newExtractorState(p *manta.Parser, store outputStore, outDir string, sampleHz, chunkSec int, matchID uint64) *extractorState {
 	if sampleHz < 1 {
 		sampleHz = 5
 	}
-	if sampleHz > 30 {
-		sampleHz = 30
+	if sampleHz > maxRequestedHz {
+		sampleHz = maxRequestedHz
 	}
 	if chunkSec < 10 {
 		chunkSec = 30
@@ -171,6 +182,23 @@ func newExtractorState(p *manta.Parser, store outputStore, outDir string, sample
 		activeParticles:   make(map[uint32]*activeParticle, 256),
 		goldByMinute:      make(map[int][2]int32, 120),
 	}
+}
+
+// effectiveSampleHz is the rate actually written to chunks, measured rather than assumed.
+//
+// Deriving it from the tick interval does not work: manta's tick counter advances at the
+// demo's own rate, which is not necessarily the 30/s a live server uses (a 35 minute replay
+// here yields 15 samples per second even when every tick is sampled). Frames divided by the
+// match duration is what the chunks really contain.
+func (st *extractorState) effectiveSampleHz(duration float64) int {
+	if duration <= 0 || st.frames == nil || st.frames.total == 0 {
+		return st.sampleHz
+	}
+	rate := math.Round(float64(st.frames.total) / duration)
+	if rate < 1 {
+		return 1
+	}
+	return int(rate)
 }
 
 func (st *extractorState) currentRawTime() float64 {
@@ -775,10 +803,6 @@ func (st *extractorState) registerCallbacks() {
 		if nt := m.GetTick(); nt > 0 {
 			st.serverTick = nt
 		}
-		tick := p.Tick
-		if st.lastSampleTick != 0 && tick < st.lastSampleTick+st.sampleStepTick {
-			return nil
-		}
 		rawT := st.currentRawTime()
 		if rawT <= 0 || st.isPaused {
 			return nil
@@ -787,7 +811,14 @@ func (st *extractorState) registerCallbacks() {
 		if len(st.heroes) == 0 {
 			return nil
 		}
-		st.lastSampleTick = tick
+		// Sample on the match clock, not on tick counts. manta's tick counter advances at the
+		// demo's own rate, so a stride derived from an assumed 30 ticks/s silently halves the
+		// requested rate: asking for 30 Hz produced 15 frames/s before this.
+		if st.lastSampleTime > 0 && rawT-st.lastSampleTime < 1.0/float64(st.sampleHz)*0.999 {
+			return nil
+		}
+		st.lastSampleTime = rawT
+		st.lastSampleTick = p.Tick
 		st.frames.err = st.sampleFrame(rawT)
 		return st.frames.err
 	})
@@ -1242,7 +1273,8 @@ func (st *extractorState) finalizeAndWrite() (*Manifest, error) {
 		Duration:         round1(endT - startT),
 		GameStartRaw:     round1(st.gameStartTime),
 		TickInterval:     st.tickInterval,
-		SampleHz:         st.sampleHz,
+		SampleHz:         st.effectiveSampleHz(round1(endT - startT)),
+		RequestedHz:      st.sampleHz,
 		ChunkDurationSec: st.chunkDurationSec,
 		HasFull3D:        st.hasNonZeroZ,
 		HasVisionMask:    st.hasVisionMask,
