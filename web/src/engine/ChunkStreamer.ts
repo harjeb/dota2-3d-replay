@@ -1,21 +1,32 @@
-import { decodeReplayChunk, type WireReplayChunk } from './decodeReplayChunk';
+import type { ReplaySource } from '../api/replaySource';
 import type { ReplayChunk, ReplayManifest } from './types';
 
 /**
  * Streaming chunk cache with LRU eviction and adjacent chunk lookahead prefetching.
  * Enables scrubbing smoothly across a 60-minute full 3D replay without loading everything up front.
+ *
+ * Chunks arrive through a `ReplaySource`, so a replay parsed in this browser (IndexedDB) and
+ * one parsed on the server (HTTP) behave identically here.
  */
 export class ChunkStreamer {
   private replayId: string;
   private manifest: ReplayManifest;
+  private source: ReplaySource;
   private cache = new Map<number, ReplayChunk>();
   private inflight = new Map<number, Promise<ReplayChunk | null>>();
   private maxCached: number;
   private onChunkLoaded?: () => void;
 
-  constructor(replayId: string, manifest: ReplayManifest, maxCached = 14, onChunkLoaded?: () => void) {
+  constructor(
+    replayId: string,
+    manifest: ReplayManifest,
+    source: ReplaySource,
+    maxCached = 14,
+    onChunkLoaded?: () => void,
+  ) {
     this.replayId = replayId;
     this.manifest = manifest;
+    this.source = source;
     this.maxCached = maxCached;
     this.onChunkLoaded = onChunkLoaded;
   }
@@ -59,13 +70,12 @@ export class ChunkStreamer {
     if (existing) return existing;
 
     const cacheBuster = this.manifest.stats?.extractedAt
-      ? `?v=${encodeURIComponent(this.manifest.stats.extractedAt)}`
-      : '';
-    const url = `/api/replays/${encodeURIComponent(this.replayId)}/chunks/${index}${cacheBuster}`;
-    const p = fetch(url)
-      .then(async (res) => {
-        if (!res.ok) return null;
-        const data = decodeReplayChunk((await res.json()) as WireReplayChunk, this.manifest.schema);
+      ? String(this.manifest.stats.extractedAt)
+      : undefined;
+    const p = this.source
+      .fetchChunk(this.replayId, index, this.manifest.schema, cacheBuster)
+      .then((data) => {
+        if (!data) return null;
         this.putCache(index, data);
         this.onChunkLoaded?.();
         return data;

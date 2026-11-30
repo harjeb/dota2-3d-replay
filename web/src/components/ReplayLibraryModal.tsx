@@ -1,12 +1,19 @@
 import { Download, FileArchive, Play, Upload, X } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  fetchReplays,
   formatClock,
+  replayProxyUrl,
+  resolveReplay,
   startDownloadReplay,
   subscribeJobEvents,
   uploadLocalReplay,
 } from '../api/client';
+import {
+  isLocalExtractionSupported,
+  LocalExtractor,
+  type LocalExtractProgress,
+} from '../api/localExtractor';
+import { createReplaySource } from '../api/replaySource';
 import type { ReplayJob, ReplayListItem } from '../engine/types';
 
 interface Props {
@@ -32,9 +39,28 @@ export const ReplayLibraryModal: React.FC<Props> = ({
   const fileRef = useRef<HTMLInputElement>(null);
   const unsubRef = useRef<(() => void) | null>(null);
 
+  // Parse on the server (default on older browsers) or in this tab via WebAssembly.
+  const localSupported = isLocalExtractionSupported();
+  const [parseMode, setParseMode] = useState<'browser' | 'server'>(localSupported ? 'browser' : 'server');
+  const [localProgress, setLocalProgress] = useState<LocalExtractProgress | null>(null);
+  const [busy, setBusy] = useState(false);
+  const replaySource = useRef(createReplaySource()).current;
+  const extractorRef = useRef<LocalExtractor | null>(null);
+
+  const getExtractor = () => (extractorRef.current ??= new LocalExtractor());
+
+  useEffect(() => {
+    // Start fetching and compiling the wasm module before the user picks a file.
+    if (parseMode === 'browser') getExtractor().prewarm();
+    return () => {
+      extractorRef.current?.dispose();
+      extractorRef.current = null;
+    };
+  }, [parseMode]);
+
   const loadList = async () => {
     try {
-      setReplays(await fetchReplays());
+      setReplays(await replaySource.listReplays());
     } catch {
       // keep existing
     }
@@ -57,9 +83,43 @@ export const ReplayLibraryModal: React.FC<Props> = ({
     });
   };
 
+  /** Runs the in-browser extractor and selects the replay once it is stored locally. */
+  const runLocalExtraction = async (source: File | Uint8Array, demName: string) => {
+    setErrMsg(null);
+    setJob(null);
+    setBusy(true);
+    try {
+      const meta = await getExtractor().extract(source, { hz, demName, onProgress: setLocalProgress });
+      await loadList();
+      onSelectReplay(meta.id);
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+      setLocalProgress(null);
+    }
+  };
+
   const handleDownload = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrMsg(null);
+    if (parseMode === 'browser') {
+      setBusy(true);
+      setLocalProgress({ stage: 'reading', gameSeconds: 0, ratio: null, message: 'Resolving official replay URL...' });
+      try {
+        const found = await resolveReplay(matchId.trim(), directUrl.trim() || undefined);
+        setLocalProgress({ stage: 'reading', gameSeconds: 0, ratio: null, message: 'Downloading replay...' });
+        const res = await fetch(replayProxyUrl(found.url));
+        if (!res.ok) throw new Error(`download failed: HTTP ${res.status}`);
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        await runLocalExtraction(bytes, `${matchId.trim()}.dem`);
+      } catch (err) {
+        setErrMsg(err instanceof Error ? err.message : String(err));
+        setBusy(false);
+        setLocalProgress(null);
+      }
+      return;
+    }
     try {
       const started = await startDownloadReplay(matchId.trim(), directUrl.trim() || undefined, hz);
       attachJob(started);
@@ -69,6 +129,10 @@ export const ReplayLibraryModal: React.FC<Props> = ({
   };
 
   const handleFile = async (file: File) => {
+    if (parseMode === 'browser') {
+      await runLocalExtraction(file, file.name);
+      return;
+    }
     setErrMsg(null);
     try {
       const started = await uploadLocalReplay(file, hz);
@@ -100,6 +164,61 @@ export const ReplayLibraryModal: React.FC<Props> = ({
         </div>
 
         <div className="modal-body">
+          {/* 0. Parse location: this browser (WebAssembly) or the server */}
+          <div className="section-block" style={{ paddingBottom: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <span className="hint-text" style={{ margin: 0 }}>
+                {lang === 'zh' ? '解析位置' : 'Parse location'}
+              </span>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className={`hud-btn ${parseMode === 'browser' ? 'is-primary' : ''}`}
+                  disabled={!localSupported || busy}
+                  onClick={() => setParseMode('browser')}
+                >
+                  <span>{lang === 'zh' ? '本地浏览器 (WASM)' : 'This browser (WASM)'}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`hud-btn ${parseMode === 'server' ? 'is-primary' : ''}`}
+                  disabled={busy}
+                  onClick={() => setParseMode('server')}
+                >
+                  <span>{lang === 'zh' ? '服务器' : 'Server'}</span>
+                </button>
+              </div>
+            </div>
+            <p className="hint-text" style={{ margin: '6px 0 0' }}>
+              {!localSupported
+                ? lang === 'zh'
+                  ? '当前浏览器不支持本地解析（需要 Worker / WebAssembly / IndexedDB / DecompressionStream），将使用服务器解析。'
+                  : 'This browser cannot run the local extractor (needs Worker / WebAssembly / IndexedDB / DecompressionStream); using the server.'
+                : parseMode === 'browser'
+                  ? lang === 'zh'
+                    ? '录像不会上传到服务器：字节流到本机后由 WebAssembly 解析，结果存入浏览器 IndexedDB，再次观看零流量。一场 35 分钟对局约需 40–60 秒。'
+                    : 'The replay never leaves your machine: WebAssembly parses the bytes and the result is stored in IndexedDB. A 35 minute match takes 40–60 s.'
+                  : lang === 'zh'
+                    ? '服务器下载、解析并存储 3D 分片：更快，但占用服务器 CPU 与磁盘。'
+                    : 'The server downloads, parses and stores the chunks. Faster, but uses server CPU and disk.'}
+            </p>
+          </div>
+
+          {(busy || localProgress) && (
+            <div className="progress-box">
+              <strong>{localProgress?.message ?? (lang === 'zh' ? '处理中...' : 'Working...')}</strong>
+              <div style={{ height: 4, background: 'rgba(255,255,255,0.12)', borderRadius: 2, overflow: 'hidden' }}>
+                <div
+                  style={{
+                    height: '100%',
+                    width: `${Math.round((localProgress?.ratio ?? (busy ? 0.05 : 0)) * 100)}%`,
+                    background: '#cca356',
+                    transition: 'width 0.3s ease',
+                  }}
+                />
+              </div>
+            </div>
+          )}
           {/* 1. Download by Match ID (dota2.ai multi-edge CDN downloader) */}
           <form className="section-block" onSubmit={handleDownload}>
             <h3>
@@ -138,10 +257,18 @@ export const ReplayLibraryModal: React.FC<Props> = ({
                 id="btn-start-download"
                 type="submit"
                 className="hud-btn is-primary"
-                disabled={job?.status === 'running'}
+                disabled={job?.status === 'running' || busy}
               >
                 <Download size={14} />
-                <span>{lang === 'zh' ? '下载并提取 3D' : 'Download & Parse'}</span>
+                <span>
+                  {parseMode === 'browser'
+                    ? lang === 'zh'
+                      ? '下载并本地解析'
+                      : 'Download & Parse Here'
+                    : lang === 'zh'
+                      ? '下载并提取 3D'
+                      : 'Download & Parse'}
+                </span>
               </button>
             </div>
             <input
@@ -157,12 +284,16 @@ export const ReplayLibraryModal: React.FC<Props> = ({
             />
           </form>
 
-          {/* 2. Local .dem Upload */}
+          {/* 2. Local .dem Upload / in-browser parse */}
           <div className="section-block">
             <h3>
-              {lang === 'zh'
-                ? '2. 上传本地录像文件（支持 .dem / .dem.bz2 / .dem.zst）'
-                : '2. Import Local Replay File (.dem / .dem.bz2 / .dem.zst)'}
+              {parseMode === 'browser'
+                ? lang === 'zh'
+                  ? '2. 在本浏览器解析本地录像（不上传，结果存本地）'
+                  : '2. Parse a Local Replay in This Browser (nothing is uploaded)'
+                : lang === 'zh'
+                  ? '2. 上传本地录像文件（支持 .dem / .dem.bz2 / .dem.zst）'
+                  : '2. Import Local Replay File (.dem / .dem.bz2 / .dem.zst)'}
             </h3>
             <div
               className={`upload-zone ${dragOver ? 'is-drag' : ''}`}
@@ -186,9 +317,13 @@ export const ReplayLibraryModal: React.FC<Props> = ({
                   : 'Drag & drop a Dota 2 replay file here, or click to browse'}
               </div>
               <div className="hint-text" style={{ marginTop: 3 }}>
-                {lang === 'zh'
-                  ? '支持客户端目录 dota 2 beta/game/dota/replays/*.dem，自动识别压缩格式并保留原文件'
-                  : 'Auto-detects raw PBDEMS2, zstd, and bzip2 via magic bytes and preserves the original file'}
+                {parseMode === 'browser'
+                  ? lang === 'zh'
+                    ? '文件留在这台机器上：浏览器读取客户端目录 dota 2 beta/game/dota/replays/*.dem，用 WebAssembly 解析并存入 IndexedDB'
+                    : 'The file stays on this machine: parsed with WebAssembly and stored in IndexedDB'
+                  : lang === 'zh'
+                    ? '支持客户端目录 dota 2 beta/game/dota/replays/*.dem，自动识别压缩格式并保留原文件'
+                    : 'Auto-detects raw PBDEMS2, zstd, and bzip2 via magic bytes and preserves the original file'}
               </div>
               <input
                 ref={fileRef}

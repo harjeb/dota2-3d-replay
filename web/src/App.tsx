@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   fetchAssetManifest,
-  fetchReplayManifest,
-  fetchReplays,
   saveMapTransformConfig,
 } from './api/client';
+import { createReplaySource } from './api/replaySource';
 import { AssetsDrawer } from './components/AssetsDrawer';
 import { CombatFeed } from './components/CombatFeed';
 import { MinimapPanel } from './components/MinimapPanel';
@@ -37,6 +36,7 @@ export function App() {
   const sceneRef = useRef<ReplayScene | null>(null);
   const streamerRef = useRef<ChunkStreamer | null>(null);
   const manifestRef = useRef<ReplayManifest | null>(null);
+  const replaySourceRef = useRef(createReplaySource());
   const dotaI18n = useDotaI18n();
 
   const [lang, setLang] = useState<'zh' | 'en'>('zh');
@@ -113,7 +113,7 @@ export function App() {
         // default procedural terrain
       }
       try {
-        const list = await fetchReplays();
+        const list = await replaySourceRef.current.listReplays();
         if (list.length > 0) {
           const preferred = list.find((r) => r.id === 'demo-3d-showcase') ?? list[0];
           setReplayId(preferred.id);
@@ -135,7 +135,7 @@ export function App() {
     let alive = true;
     void (async () => {
       try {
-        const m = await fetchReplayManifest(replayId);
+        const m = await replaySourceRef.current.fetchManifest(replayId);
         if (!alive) return;
         manifestRef.current = m;
         setManifest(m);
@@ -151,7 +151,7 @@ export function App() {
         timeRef.current = startT;
         setCurrentTime(startT);
 
-        const streamer = new ChunkStreamer(replayId, m, 14);
+        const streamer = new ChunkStreamer(replayId, m, replaySourceRef.current, 14);
         streamerRef.current?.clear();
         streamerRef.current = streamer;
         // Preload first 2 chunks immediately

@@ -92,6 +92,34 @@ export function subscribeJobEvents(jobId: string, onUpdate: (job: ReplayJob) => 
   return () => es.close();
 }
 
+export interface ReplayResolveResult {
+  ok: boolean;
+  matchId: string;
+  url: string;
+  source?: string;
+}
+
+/**
+ * Resolves a match id to an official replay URL.
+ *
+ * Used by the client-side extractor: the browser cannot query OpenDota's replay host list or
+ * download from Valve's edges on its own, so the server resolves the address and the browser
+ * fetches the bytes through the proxy.
+ */
+export async function resolveReplay(matchId: string, directUrl?: string): Promise<ReplayResolveResult> {
+  const params = new URLSearchParams({ matchId });
+  if (directUrl) params.set('url', directUrl);
+  const res = await fetch(`/api/replay/resolve?${params.toString()}`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.message || data.error || `HTTP ${res.status}`);
+  return data as ReplayResolveResult;
+}
+
+/** Streams an official replay through the server, adding the CORS headers a browser needs. */
+export function replayProxyUrl(target: string): string {
+  return `/api/replay/proxy?url=${encodeURIComponent(target)}`;
+}
+
 export async function fetchAssetManifest(): Promise<AssetManifest> {
   const res = await fetch('/api/assets/manifest');
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
