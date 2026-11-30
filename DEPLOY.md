@@ -82,7 +82,19 @@ curl -s http://127.0.0.1:3456/api/health
 
 缓存写入先落到 `<key>.part`，下载完整后才改名，所以**不会把半截文件当成命中**。启用缓存时请在 systemd 里扩大 `ReadWritePaths`（默认写在 `REPLAY_DATA_DIR/cache/replay`）。
 
-**并发限流**：`MAX_CONCURRENT_REPLAYS` 限制同时进行的回放下载数（默认 20）。超出的请求排队，队满返回 503。缓存命中的请求不占额度，所以热门比赛几乎不消耗并发。查看实时状态：
+**并发限流**：`MAX_CONCURRENT_REPLAYS` 限制**同时进行的回放下载数**（默认 20）。注意它管的是 `/api/replay/proxy` 这条路径 —— 静态资产走 CDN 不占额度，缓存命中也不占额度。
+
+这个值应该跟着出口带宽调，而不是固定 20。按每并发 1–2 MB/s 估算：
+
+| 出口带宽 | 建议值 |
+|---|---|
+| 5 Mbps | 2 |
+| 10 Mbps | 3–4 |
+| 50 Mbps | 10 |
+| 100 Mbps | 20（默认）|
+| 主要用「只取直链」模式 | 2–4 |
+
+调小不是限制用户，而是避免 20 个人各分到 0.3 MB/s、全都卡 —— 排队几秒拿到全速反而更好。超出的请求会排队，队满返回 503。查看实时状态：
 
 ```bash
 curl -s localhost:3456/api/health | grep -o '"replayConcurrency":{[^}]*}'

@@ -288,7 +288,12 @@ async function boot() {
     console.log(`[dota2-3d-replay] replays dir: ${pipeline.replaysDir}`);
     console.log(`[dota2-3d-replay] 3D assets dir: ${ASSETS_DIR}`);
     console.log(`[dota2-3d-replay] asset CDN base: ${ASSET_CDN_BASE || '(served from disk)'}`);
-    console.log(`[dota2-3d-replay] max concurrent replays: ${replayGate.snapshot().max}`);
+    // This bounds proxied replay fetches only: CDN-served assets never take a slot, and a
+    // cache hit is served from disk without one either.
+    console.log(
+      `[dota2-3d-replay] max concurrent replay downloads: ${replayGate.snapshot().max} ` +
+        `(proxied replays only; CDN assets and cache hits are unaffected)`,
+    );
     console.log(`[dota2-3d-replay] Go extractor: ${existsSync(EXTRACTOR_BIN) ? EXTRACTOR_BIN : 'NOT BUILT (run npm run build:extractor)'}`);
   });
 }
