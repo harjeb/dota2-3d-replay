@@ -148,7 +148,7 @@ const maxRequestedHz = 60
 
 func newExtractorState(p *manta.Parser, store outputStore, outDir string, sampleHz, chunkSec int, matchID uint64) *extractorState {
 	if sampleHz < 1 {
-		sampleHz = 5
+		sampleHz = 15
 	}
 	if sampleHz > maxRequestedHz {
 		sampleHz = maxRequestedHz
@@ -1424,7 +1424,7 @@ func ternary[T any](cond bool, a, b T) T {
 func runCLI(args []string) int {
 	fs := flag.NewFlagSet("dota3d-extract", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	hz := fs.Int("hz", 5, "spatial sampling rate in Hz (1..30)")
+	hz := fs.Int("hz", 15, "spatial sampling rate in Hz (1..60, capped by the replay tick rate)")
 	chunkSec := fs.Int("chunk-sec", 30, "duration per compressed chunk in seconds")
 	matchID := fs.Uint64("match-id", 0, "optional match id override")
 	demName := fs.String("dem-name", "", "original preserved replay filename recorded in manifest")
@@ -1433,7 +1433,7 @@ func runCLI(args []string) int {
 	}
 
 	if fs.NArg() < 2 {
-		fmt.Fprintf(os.Stderr, "Usage: dota3d-extract [--hz 5] [--chunk-sec 30] [--match-id ID] <input.dem|.dem.bz2|.dem.zst> <output-dir>\n")
+		fmt.Fprintf(os.Stderr, "Usage: dota3d-extract [--hz 15] [--chunk-sec 30] [--match-id ID] <input.dem|.dem.bz2|.dem.zst> <output-dir>\n")
 		return 2
 	}
 	inputPath := fs.Arg(0)

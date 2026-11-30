@@ -136,11 +136,13 @@ curl -s "localhost:3456/api/replay/resolve?matchId=abc"            # 400 invalid
 
 ## 9. 容量规划
 
-| 项 | 单场（35 分钟、5 Hz） |
+| 项 | 单场（35 分钟，15 Hz 推荐值） |
 |---|---|
 | 原始 `.dem.bz2` | 约 35 MB（永久保留，不自动删除） |
-| 3D 分片 `chunks/` | 约 23–28 MB |
-| 合计 | **约 58 MB** |
+| 3D 分片 `chunks/` | 约 79 MB |
+| 合计 | **约 114 MB** |
+
+采样率是体积的主要变量：5 Hz 时 3D 分片约 28 MB，15 Hz 约 79 MB（帧数 3 倍）。15 Hz 是 Dota 2 录像的空间状态上限（每秒 15 次快照），30 Hz 会产出与 15 Hz 完全相同的分片。
 
 长期归档建议定期把 `data/replays/<id>/chunks/` 转移到对象存储，本地只保留最近 N 天；`data/replays/` 会随场次线性增长。
 

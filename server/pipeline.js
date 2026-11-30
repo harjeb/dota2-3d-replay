@@ -53,7 +53,7 @@ export function createReplayPipeline({ dataDir, extractorBin, log = console.log 
   };
 
   /** Runs the compiled Go `dota3d-extract` binary to produce manifest.json + chunked 3D frames. */
-  async function runExtractor3D({ inputPath, outDir, matchId, hz = 5, chunkSec = 30, demName, onQueued, onStart }) {
+  async function runExtractor3D({ inputPath, outDir, matchId, hz = 15, chunkSec = 30, demName, onQueued, onStart }) {
     if (!existsSync(extractorBin)) {
       throw Object.assign(new Error(`Extractor binary not found at ${extractorBin}. Run npm run build:extractor.`), {
         code: 'extractor_missing',
@@ -109,7 +109,7 @@ export function createReplayPipeline({ dataDir, extractorBin, log = console.log 
    * Downloads an official Valve/Perfect World replay by Match ID, keeps the original file permanently,
    * and extracts complete 3D spatial chunks (x, y, z, yaw, creeps, buildings, wards, projectiles, pings, vision).
    */
-  function startDownloadJob({ matchId, replayUrl, hz = 5, chunkSec = 30 }) {
+  function startDownloadJob({ matchId, replayUrl, hz = 15, chunkSec = 30 }) {
     const id = String(matchId).trim();
     const jobId = `dl-${id}-${Date.now().toString(36)}`;
     const job = {
@@ -221,7 +221,7 @@ export function createReplayPipeline({ dataDir, extractorBin, log = console.log 
   /**
    * Saves an uploaded local `.dem` / `.dem.bz2` / `.dem.zst` stream permanently and extracts full 3D spatial chunks.
    */
-  async function startUploadJob({ reqStream, filename, matchIdHint, hz = 5, chunkSec = 30 }) {
+  async function startUploadJob({ reqStream, filename, matchIdHint, hz = 15, chunkSec = 30 }) {
     const cleanName = (filename || 'uploaded.dem').replace(/[^A-Za-z0-9._-]/g, '_');
     const inferredMatch = matchIdHint || cleanName.match(/(\d{7,12})/)?.[1] || `local-${Date.now().toString(36)}`;
     const replayId = String(inferredMatch);

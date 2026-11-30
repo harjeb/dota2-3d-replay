@@ -32,7 +32,7 @@ export const ReplayLibraryModal: React.FC<Props> = ({
   const [replays, setReplays] = useState<ReplayListItem[]>([]);
   const [matchId, setMatchId] = useState('');
   const [directUrl, setDirectUrl] = useState('');
-  const [hz, setHz] = useState(5);
+  const [hz, setHz] = useState(15);
   const [job, setJob] = useState<ReplayJob | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -249,9 +249,9 @@ export const ReplayLibraryModal: React.FC<Props> = ({
                 title="3D Spatial Sampling Rate"
               >
                 <option value={2}>2 Hz</option>
-                <option value={5}>5 Hz{lang === 'zh' ? ' 推荐' : ' rec.'}</option>
+                <option value={5}>5 Hz</option>
                 <option value={10}>10 Hz</option>
-                <option value={15}>15 Hz</option>
+                <option value={15}>15 Hz{lang === 'zh' ? ' 推荐' : ' rec.'}</option>
                 <option value={30}>30 Hz</option>
               </select>
               <button
@@ -286,8 +286,8 @@ export const ReplayLibraryModal: React.FC<Props> = ({
             {hz >= 15 && (
               <p className="hint-text" style={{ marginTop: 6 }}>
                 {lang === 'zh'
-                  ? '提示：Dota 2 录像的空间状态更新率通常只有 15 次/秒。实测一场 35 分钟的比赛：5 Hz 产出 10,435 帧，15 Hz 产出 31,305 帧，而 30 Hz 与 15 Hz 完全相同（录像本身没有更多快照）。manifest 记录的是实际达到的采样率。'
-                  : 'Note: a Dota 2 replay typically steps its spatial state 15 times per second. Measured on a 35 minute match: 5 Hz produced 10,435 frames, 15 Hz produced 31,305, and 30 Hz matched 15 Hz exactly — the replay simply holds no more snapshots. The manifest records the rate actually achieved.'}
+                  ? '15 Hz 为推荐值：Dota 2 录像的空间状态每秒更新 15 次，所以 15 Hz 就是数据上限 —— 30 Hz 会产出与 15 Hz 完全相同的分片，只是白等更久。帧数约为 5 Hz 的 3 倍，分片体积也相应增大。'
+                  : '15 Hz is the recommended rate: a Dota 2 replay steps its spatial state 15 times per second, so 15 Hz is the ceiling — 30 Hz yields byte-identical chunks for a longer wait. That is 3x the frames (and chunk bytes) of 5 Hz.'}
               </p>
             )}
           </form>

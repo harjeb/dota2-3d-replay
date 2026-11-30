@@ -84,7 +84,7 @@ export function createServerApp() {
     const replayUrl = typeof req.body?.replayUrl === 'string' ? req.body.replayUrl.trim() : '';
     // 60 is accepted; the extractor reports the rate it could actually reach (the replay's
     // tick rate caps it at 30 for Dota 2), so the manifest never overstates the density.
-    const hz = Math.min(60, Math.max(1, Number(req.body?.hz) || 5));
+    const hz = Math.min(60, Math.max(1, Number(req.body?.hz) || 15));
     if (!/^[1-9]\d{4,14}$/.test(matchId)) {
       return res.status(400).json({ error: 'invalid_match_id', message: 'Please provide a valid Dota 2 Match ID' });
     }
@@ -97,7 +97,7 @@ export function createServerApp() {
     try {
       const filename = String(req.headers['x-filename'] || 'uploaded.dem');
       const matchIdHint = String(req.headers['x-match-id'] || '').trim() || undefined;
-      const hz = Math.min(60, Math.max(1, Number(req.headers['x-sample-hz']) || 5));
+      const hz = Math.min(60, Math.max(1, Number(req.headers['x-sample-hz']) || 15));
       const job = await pipeline.startUploadJob({ reqStream: req, filename, matchIdHint, hz });
       res.status(202).json(job);
     } catch (err) {
