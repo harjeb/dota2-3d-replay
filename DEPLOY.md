@@ -22,8 +22,8 @@ WASM 产物在 `web/dist/wasm/`：`dota3d-extract.wasm`（32.7 MB，gzip 后约 
 
 | 包 | 内容 | 体积 |
 |---|---|---|
-| `dota2-3d-replay-1.0.0-app.tar.gz` | 服务端代码、前端构建产物（含 WASM 提取器）、Go 二进制、依赖、演示回放、部署配置 | 约 71 MB（解压后 125 MB） |
-| `dota2-3d-replay-1.0.0-assets.tar.gz` | `assets/`：地图、英雄模型、粒子特效库（34,688 个 vpcf 系统） | 约 2.4 GB |
+| `dota2-3d-replay-1.1.0-app.tar.gz` | 服务端代码、前端构建产物（含 WASM 提取器）、Go 二进制、依赖、演示回放、部署配置 | 约 131 MB（解压后 185 MB） |
+| `dota2-3d-replay-1.1.0-assets.tar.gz` | `assets/`：地图、英雄模型、粒子特效库（34,688 个 vpcf 系统） | 约 1.4 GB（压缩）/ 2.4 GB（解压） |
 
 `assets/` 与代码分开打包，因为它体积大、几乎不变，适合一次性上传到 OSS/CDN。
 
@@ -41,11 +41,11 @@ WASM 产物在 `web/dist/wasm/`：`dota3d-extract.wasm`（32.7 MB，gzip 后约 
 
 ```bash
 # 1) 解压代码包
-tar xzf dota2-3d-replay-1.0.0-app.tar.gz
-cd dota2-3d-replay-1.0.0
+tar xzf dota2-3d-replay-1.1.0-app.tar.gz
+cd dota2-3d-replay-1.1.0
 
 # 2) 解压资产包到同一个目录（会生成 ./assets）
-tar xzf ../dota2-3d-replay-1.0.0-assets.tar.gz -C .
+tar xzf ../dota2-3d-replay-1.1.0-assets.tar.gz -C .
 
 # 3) 赋予可执行权限
 chmod +x bin/dota3d-extract deploy/start.sh

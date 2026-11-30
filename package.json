@@ -1,6 +1,6 @@
 {
   "name": "dota2-3d-replay",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Standalone Dota 2 3D Replay Downloader, Full Spatial Extractor & WebGL Replay Engine",
