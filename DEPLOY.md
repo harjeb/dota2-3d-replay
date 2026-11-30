@@ -192,13 +192,15 @@ R2 bucket → **Settings → Public access → Custom Domains → Connect Domain
 
 **这一步不是可选项，`r2.dev` 只是开发地址**：官方文档明确说它**不支持缓存**、不支持 WAF 和 bot 管理。也就是说走 r2.dev 的每个请求都直接回源 R2，Cloudflare 的边缘缓存完全用不上。我们的实测（22 MB/s 直接读 R2）就是无缓存的表现，换成 Custom Domain 之后会更快。
 
-**绑定后必须配一条 Cache Everything 规则**，否则 `.glb` 和 `.json` 依然不会被缓存 —— Cloudflare 默认只缓存特定扩展名（图片/JS/CSS 等），`.glb` 不在其中：
+**绑定后建议配一条 Cache Everything 规则**，否则 `.glb` 和 `.json` 不会进 Cloudflare 边缘缓存 —— 默认只缓存特定扩展名，`.glb` 不在其中。用 `cf-cache-status` 响应头可以确认：`DYNAMIC` 表示直接回源，`HIT` 才是命中缓存。
 
 Cloudflare Dashboard → **Caching → Cache Rules → Create rule**
 
 - 匹配：`Hostname equals cdn.example.com`
 - 设置：**Cache eligibility → Eligible for cache**（即 Cache Everything）
 - 建议同时开 **Smart Tiered Cache**，让边缘节点少回源 R2
+
+> 实测（2026-11）：R2 的自定义域名直接回源也能到 **37 MB/s**（69 MB 地图 1.9 秒），缓存规则对单次下载的提升有限。它的价值主要在减少 R2 读取次数（Class B 操作）和极高并发下更稳，因此**可以后补**，不必阻塞上线。
 
 **4) 上线前验证**
 
