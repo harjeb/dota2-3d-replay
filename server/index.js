@@ -83,31 +83,38 @@ export function createServerApp() {
     return express.json({ limit: '2mb' })(req, res, next);
   });
 
-  // 3D assets. With ASSET_CDN_BASE set, every request is redirected to the CDN so the browser
+  // 3D assets. With ASSET_CDN_BASE set, these subtrees are redirected to the CDN so the browser
   // fetches the real bytes directly; the local tree is then only needed for the manifest scan.
+  //
+  // Only the known asset subtrees are redirected. Vite emits the frontend bundle to
+  // `dist/assets/` as well, so redirecting everything under /assets would send the page's own
+  // JS to the CDN, where it does not exist — a 404 and a blank page.
+  const CDN_ASSET_SUBTREES = ['/heroes/', '/units/', '/buildings/', '/wards/', '/map/', '/ui/', '/particles/'];
   if (ASSET_CDN_BASE) {
-    app.get('/assets/*', (req, res) => {
-      const rest = req.path.slice('/assets'.length); // "/map/map.glb"
+    app.get('/assets/*', (req, res, next) => {
+      const rest = req.path.slice('/assets'.length); // "/heroes/lina.glb"
+      if (!CDN_ASSET_SUBTREES.some((prefix) => rest.startsWith(prefix))) return next();
       res.redirect(301, `${ASSET_CDN_BASE}${rest}`);
     });
-  } else {
-    // Models, textures and particle shards are large and effectively immutable, so let clients
-    // keep them for a week instead of revalidating on every visit. `assets/manifest.json` is the
-    // calibration file users edit, so that one always revalidates.
-    app.use(
-      '/assets',
-      express.static(ASSETS_DIR, {
-        etag: true,
-        lastModified: true,
-        maxAge: '7d',
-        setHeaders: (res, filePath) => {
-          if (filePath.endsWith(`${sep}manifest.json`)) {
-            res.setHeader('Cache-Control', 'no-cache');
-          }
-        },
-      }),
-    );
   }
+
+  // Models, textures and particle shards are large and effectively immutable, so let clients
+  // keep them for a week instead of revalidating on every visit. `assets/manifest.json` is the
+  // calibration file users edit, so that one always revalidates. This also serves whatever the
+  // CDN redirect above declined to forward.
+  app.use(
+    '/assets',
+    express.static(ASSETS_DIR, {
+      etag: true,
+      lastModified: true,
+      maxAge: '7d',
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith(`${sep}manifest.json`)) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      },
+    }),
+  );
 
   app.get('/api/health', async (_req, res) => {
     res.json({
