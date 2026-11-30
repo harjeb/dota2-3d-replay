@@ -37,9 +37,14 @@ function fmt(bytes) {
 
 async function probe({ path, label, expectCors, big }) {
   const url = `${base}${path}`;
+  const headers = { Origin: ORIGIN };
+  // Only set Range when it is actually wanted: passing `Range: undefined` lets fetch
+  // serialise the header as the literal string "undefined", which S3 answers with 400.
+  if (big) headers.Range = 'bytes=0-4194303';
+
   let res;
   try {
-    res = await fetch(url, { headers: { Origin: ORIGIN, Range: big ? 'bytes=0-4194303' : undefined } });
+    res = await fetch(url, { headers });
   } catch (err) {
     console.log(`FAIL ${label.padEnd(16)} unreachable: ${err.message}`);
     failures++;
