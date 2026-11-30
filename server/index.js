@@ -20,6 +20,8 @@ const EXTRACTOR_NAME = process.platform === 'win32' ? 'dota3d-extract.exe' : 'do
 const EXTRACTOR_BIN = resolve(process.env.DOTA3D_EXTRACT_BIN || join(ROOT, 'bin', EXTRACTOR_NAME));
 const WEB_DIST = resolve(ROOT, 'web', 'dist');
 const PORT = Number(process.env.PORT || 3456);
+// Binds every interface by default; set HOST=127.0.0.1 to keep it loopback-only (behind nginx).
+const HOST = process.env.HOST || '0.0.0.0';
 // When set, /assets/* is redirected here instead of being served from disk. That is how a host
 // runs on `assets-stubs` (0-byte placeholders that keep the manifest correct) while the real
 // bytes come from a CDN. A redirect, not a proxy: proxying would pull every download back
@@ -280,10 +282,12 @@ async function boot() {
 
   // No sample replay is generated or imported: the library starts empty and fills up as
   // replays are downloaded or uploaded. `npm run demo:generate` can seed one on demand.
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[dota2-3d-replay] server listening on http://localhost:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    const scope = HOST === '0.0.0.0' ? 'all interfaces' : HOST === '::' ? 'all interfaces (IPv6)' : 'loopback only';
+    console.log(`[dota2-3d-replay] listening on ${HOST}:${PORT} (${scope})`);
     console.log(`[dota2-3d-replay] replays dir: ${pipeline.replaysDir}`);
-    console.log(`[dota2-3d-replay] custom 3D assets dir: ${ASSETS_DIR}`);
+    console.log(`[dota2-3d-replay] 3D assets dir: ${ASSETS_DIR}`);
+    console.log(`[dota2-3d-replay] asset CDN base: ${ASSET_CDN_BASE || '(served from disk)'}`);
     console.log(`[dota2-3d-replay] max concurrent replays: ${replayGate.snapshot().max}`);
     console.log(`[dota2-3d-replay] Go extractor: ${existsSync(EXTRACTOR_BIN) ? EXTRACTOR_BIN : 'NOT BUILT (run npm run build:extractor)'}`);
   });
