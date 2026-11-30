@@ -12,6 +12,7 @@
     "build:all": "npm run build:extractor && npm run build:wasm && npm run build:web",
     "wasm:harness": "node scripts/wasm-harness.mjs",
     "load:probe": "node scripts/load-probe.mjs",
+    "check:cdn": "node scripts/check-cdn.mjs",
     "demo:generate": "node scripts/generate-demo.mjs",
     "dev:server": "node server/index.js",
     "dev:web": "cd web && npm run dev",

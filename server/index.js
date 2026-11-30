@@ -4,7 +4,7 @@
 import express from 'express';
 import { createReadStream, existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadResolvedAssetManifest, saveMapTransform } from './assetsScanner.js';
 import { createReplayPipeline } from './pipeline.js';
@@ -59,8 +59,22 @@ export function createServerApp() {
     return express.json({ limit: '2mb' })(req, res, next);
   });
 
-  // Serve user-supplied 3D models, maps, heightmaps & textures directly
-  app.use('/assets', express.static(ASSETS_DIR, { maxAge: 0, etag: true }));
+  // Models, textures and particle shards are large and effectively immutable, so let clients
+  // keep them for a week instead of revalidating on every visit. `assets/manifest.json` is the
+  // calibration file users edit, so that one always revalidates.
+  app.use(
+    '/assets',
+    express.static(ASSETS_DIR, {
+      etag: true,
+      lastModified: true,
+      maxAge: '7d',
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith(`${sep}manifest.json`)) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      },
+    }),
+  );
 
   app.get('/api/health', async (_req, res) => {
     res.json({

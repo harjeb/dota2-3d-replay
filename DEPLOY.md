@@ -116,7 +116,7 @@ sudo cp deploy/nginx-dota2-3d-replay.conf /etc/nginx/conf.d/
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-## 7. 把 assets 放到 OSS / CDN（可选但推荐）
+## 7. 把 assets 放到 Cloudflare R2（推荐）
 
 `assets/` 是首访流量的大头，公网站点建议整体交给 CDN。
 
@@ -132,33 +132,87 @@ sudo nginx -t && sudo systemctl reload nginx
 
 单场首访合计约 95–120 MB，其中地图和英雄模型占了绝大部分。粒子虽然总量最大，却是按需加载的。
 
-**做法：用 301 重定向，不要用反向代理。**
+### 为什么选 R2
+
+| | Cloudflare R2 | 阿里云 OSS + CDN |
+|---|---|---|
+| 出站流量 | **免费，无上限** | ¥0.2/GB |
+| 存储 | $0.015/GB/月，**10 GB 以内免费** | ¥0.12/GB/月 |
+| 2.4 GB 资产的实际月费 | **¥0** | ¥0.29 + 流量费 |
+| 国内延迟 | 100–300 ms | 低 |
+
+2.4 GB 落在 R2 的 10 GB 免费额度内，上传 7,382 次的 Class A 操作、以及每月 1,000 万次 Class B 读取额度也远用不到 —— 这套资产放 R2 **基本零成本，且流量与用户数完全脱钩**。
+
+代价是国内访问延迟明显高于国内 CDN。如果用户主要在国内且在意首屏，用阿里云 OSS + CDN；也可以同一份 assets 传两家按地域分流（前端只认一个域名，分流要放在 DNS 层）。
+
+### 步骤
+
+**1) 建 bucket 并上传**
+
+```bash
+# rclone 配置一次（R2 的 S3 兼容端点）
+rclone config create r2 s3 \
+  provider Cloudflare \
+  access_key_id <R2_ACCESS_KEY> \
+  secret_access_key <R2_SECRET> \
+  endpoint https://<ACCOUNT_ID>.r2.cloudflarestorage.com
+
+# 上传整个 assets（2.4 GB / 7,382 个文件）
+rclone copy assets/ r2:dota2-assets/ --transfers 16 --checkers 32 --progress
+
+# 补上长缓存头（模型和贴片是不可变的；只有 manifest.json 需要重新验证）
+rclone copy assets/ r2:dota2-assets/ \
+  --header-upload "Cache-Control: public, max-age=604800" \
+  --exclude "manifest.json" --transfers 16
+rclone copyto assets/manifest.json r2:dota2-assets/manifest.json \
+  --header-upload "Cache-Control: no-cache"
+```
+
+**2) 配置 CORS（最容易漏、后果最严重的一步）**
+
+R2 bucket → Settings → CORS Policy，粘贴：
+
+```json
+[
+  {
+    "AllowedOrigins": ["*"],
+    "AllowedMethods": ["GET", "HEAD"],
+    "AllowedHeaders": ["*"],
+    "ExposeHeaders": ["Content-Length", "Content-Range", "Accept-Ranges"],
+    "MaxAgeSeconds": 86400
+  }
+]
+```
+
+**3) 绑定自定义域名**
+
+R2 bucket → Settings → Public access → Connect a custom domain（如 `cdn.example.com`）。`<bucket>.<account>.r2.dev` 那个测试域名有速率限制，只能用来验证，不要上线用。
+
+**4) 上线前验证**
+
+```bash
+node scripts/check-cdn.mjs https://cdn.example.com
+```
+
+它会检查状态码、`Access-Control-Allow-Origin`、`Cache-Control`（注意 `max-age=0` 会被判失败），并对地图和英雄模型做一次实测测速。**先跑通再切** —— 缺 CORS 头时 Three.js 的表现是模型静默不加载，控制台报的是 CORS 而不是 404，很容易误判成路径问题。
+
+**5) 切流量：用 301，不要用反向代理**
 
 ```nginx
 # 正确：浏览器直接去 CDN，流量不过源站
 location /assets/ {
-    return 301 https://cdn.example.com/dota2-assets$request_uri;
+    return 301 https://cdn.example.com$request_uri;
 }
 ```
 
 ```nginx
 # 错误：字节要先回到源站再发给用户，带宽费一分钱都省不掉
 location /assets/ {
-    proxy_pass https://cdn.example.com/dota2-assets/;
+    proxy_pass https://cdn.example.com/;
 }
 ```
 
-301 会被浏览器缓存，同一个资源下次连这一跳都省了。CDN 侧有两个要求：
-
-1. **必须返回 `Access-Control-Allow-Origin: *`** —— `.glb` 由 `THREE.GLTFLoader` 跨域 fetch 加载，缺这个头会导致所有模型加载失败（控制台会看到 CORS 报错，而不是 404）。
-2. **保持原目录结构**，对外路径为 `/assets/<子目录>/...`。
-
-上传示例（阿里云 OSS，用 ossutil）：
-
-```bash
-ossutil cp -r assets/ oss://your-bucket/dota2-assets/ --update
-# 存储费按 2.4 GB 约 ¥0.29/月，真正的成本是 CDN 出流 ¥0.2/GB
-```
+301 会被浏览器缓存，同一个资源下次连这一跳都省了。
 
 粒子系统库按目录切成 365 个分片（索引 3.19 MB），前端**按需拉取**当前回放真正用到的分片，单场通常只需 1–2 MB 的 systems JSON。
 
