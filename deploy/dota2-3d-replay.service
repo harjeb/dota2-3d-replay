@@ -1,0 +1,36 @@
+[Unit]
+Description=Dota 2 3D Spatial Replay Engine
+Documentation=file:///opt/dota2-3d-replay/DEPLOY.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 改成实际的部署路径与运行用户
+WorkingDirectory=/opt/dota2-3d-replay
+User=www-data
+Group=www-data
+
+Environment=NODE_ENV=production
+Environment=PORT=3456
+# 大容量数据盘；不设置则使用项目内的 ./data
+Environment=REPLAY_DATA_DIR=/data/dota2-3d-replay
+# 资产目录，不设置则使用项目内的 ./assets
+Environment=ASSETS_DIR=/opt/dota2-3d-replay/assets
+Environment=DOTA3D_EXTRACT_BIN=/opt/dota2-3d-replay/bin/dota3d-extract
+
+ExecStart=/usr/bin/node /opt/dota2-3d-replay/server/index.js
+
+Restart=always
+RestartSec=3
+# 提取器峰值约 137 MB，串行执行；给 Node 与页缓存留足余量
+MemoryMax=4G
+# 允许写入录像与资产目录
+ReadWritePaths=/opt/dota2-3d-replay /data/dota2-3d-replay
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dota2-3d-replay
+
+[Install]
+WantedBy=multi-user.target

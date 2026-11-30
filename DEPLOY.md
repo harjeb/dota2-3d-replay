@@ -1,0 +1,171 @@
+# Dota 2 3D Replay Engine — 部署指南
+
+本目录是可直接部署的完整运行包。**目标机器只需要 Node.js**：提取器同时编译为原生二进制（服务端解析）和 WebAssembly（浏览器解析），不需要装 Go / Python。
+
+## 0. 两种运行模式
+
+| 模式 | 回放解析在哪 | 服务端职责 | 适用场景 |
+|---|---|---|---|
+| **服务端解析**（默认） | 服务器上的 Go 二进制 | 下载 + 解析 + 存储 3D 分片 | 固定团队、想统一管理回放库 |
+| **客户端解析** | 用户浏览器的 WebAssembly | 只做下载转发 | 公网站点、想压服务器成本 |
+
+客户端模式下服务端只剩两个端点，CPU、内存、磁盘占用都趋近于零：
+
+- `GET /api/replay/resolve?matchId=X` — 查官方回放地址（OpenDota / 可选 Steam GC）
+- `GET /api/replay/proxy?url=X` — 流式转发回放字节
+
+之所以必须转发：Valve 回放边缘**只支持 HTTP 且不发送 CORS 头**，HTTPS 页面直接 fetch 会被混合内容策略拦截（实测 `replay121.valve.net` 明文 HTTP 返回 403 且无 `Access-Control-Allow-Origin`，HTTPS 则 TLS 握手失败）。解析、3D 提取、渲染、结果缓存全部在浏览器内完成。
+
+WASM 产物在 `web/dist/wasm/`：`dota3d-extract.wasm`（32.7 MB，gzip 后约 4.8 MB）+ `wasm_exec.js`（Go 运行时 shim，必须与构建它的工具链版本一致）。32.7 MB 的文件由 Web 服务器 gzip 传输后实际只有约 4.8 MB，请确认 Nginx 对 `.wasm` 启用了压缩。
+
+## 1. 两个包
+
+| 包 | 内容 | 体积 |
+|---|---|---|
+| `dota2-3d-replay-1.0.0-app.tar.gz` | 服务端代码、前端构建产物（含 WASM 提取器）、Go 二进制、依赖、演示回放、部署配置 | 约 71 MB（解压后 125 MB） |
+| `dota2-3d-replay-1.0.0-assets.tar.gz` | `assets/`：地图、英雄模型、粒子特效库（34,688 个 vpcf 系统） | 约 2.4 GB |
+
+`assets/` 与代码分开打包，因为它体积大、几乎不变，适合一次性上传到 OSS/CDN。
+
+## 2. 环境要求
+
+| 项 | 要求 |
+|---|---|
+| 操作系统 | Linux x86_64（`bin/dota3d-extract` 为 ELF）或 Windows（`bin/dota3d-extract.exe`） |
+| Node.js | **>= 20.10**（实测 v22.23） |
+| 内存 | >= 2 GB（单次提取峰值约 137 MB，串行排队） |
+| 磁盘 | `assets` 2.4 GB + `data/`（每场约 58 MB：原始 dem 35 MB + 3D 分片 23 MB） |
+| 带宽 | 首次观赛单客户端约 100–200 MB（模型+贴图），建议挂 CDN |
+
+## 3. 安装
+
+```bash
+# 1) 解压代码包
+tar xzf dota2-3d-replay-1.0.0-app.tar.gz
+cd dota2-3d-replay-1.0.0
+
+# 2) 解压资产包到同一个目录（会生成 ./assets）
+tar xzf ../dota2-3d-replay-1.0.0-assets.tar.gz -C .
+
+# 3) 赋予可执行权限
+chmod +x bin/dota3d-extract deploy/start.sh
+
+# 4) 启动（前台，便于先验证）
+PORT=3456 ./deploy/start.sh
+
+# 5) 健康检查
+curl -s http://127.0.0.1:3456/api/health
+# {"ok":true,"extractorReady":true,...}
+```
+
+打开 `http://<机器IP>:3456` 即为 3D 回放界面。演示回放（`demo-3d-showcase` 与真实对局 `9103756331`）已随包附带，无需联网即可验证。
+
+## 4. 环境变量
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `PORT` | `3456` | 服务端口 |
+| `REPLAY_DATA_DIR` | `<项目>/data` | 录像与 3D 分片存储目录，建议指向大容量数据盘 |
+| `ASSETS_DIR` | `<项目>/assets` | 3D 模型/地图/粒子资产目录 |
+| `DOTA3D_EXTRACT_BIN` | `<项目>/bin/dota3d-extract` | 提取器可执行文件路径 |
+| `OPENDOTA_API_KEY` | 空 | 提高 OpenDota 查址速率限制 |
+| `STEAM_RETRIEVER_URL` / `STEAM_RETRIEVER_SECRET` | 空 | 自托管 Steam GC 服务，用于获取刚打完对局的 `cluster + replay_salt` |
+
+提取任务是**串行排队**的（`server/pipeline.js` 里的 FIFO 槽位），同一时刻只跑一个 Go 提取器进程，因此内存占用可预测，无需额外并发参数。
+
+## 5. systemd 托管（推荐）
+
+```bash
+sudo cp deploy/dota2-3d-replay.service /etc/systemd/system/
+sudo vi /etc/systemd/system/dota2-3d-replay.service   # 改 WorkingDirectory / User
+sudo systemctl daemon-reload
+sudo systemctl enable --now dota2-3d-replay
+sudo journalctl -u dota2-3d-replay -f
+```
+
+## 6. Nginx 反向代理
+
+`deploy/nginx-dota2-3d-replay.conf` 已包含关键配置，直接 include 或复制到 `sites-enabled`：
+
+- `/assets/` 由 Nginx 直接读盘并长缓存（`expires 30d`），不经过 Node
+- SSE 进度流关闭缓冲（`proxy_buffering off`），否则下载进度不刷新
+- 上传接口放宽体积并关闭请求缓冲（`client_max_body_size 300m`）
+- 大文件下发开启 `sendfile` / `tcp_nopush`
+- `/api/replay/proxy` 关闭响应缓冲：回放单场 35–100 MB，缓冲会吃内存并拖慢首字节
+- `.wasm` 必须启用 gzip（32.7 MB → 约 4.8 MB），否则客户端解析模式首访要拉 33 MB
+
+```bash
+sudo cp deploy/nginx-dota2-3d-replay.conf /etc/nginx/conf.d/
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+## 7. 把 assets 放到 OSS / CDN（可选但推荐）
+
+`assets/` 首访流量较大，公网站点建议：
+
+1. 把 `assets/` 全量上传到 OSS bucket（例如 `oss://your-bucket/dota2-assets/`）
+2. CDN 回源 OSS，域名如 `https://cdn.example.com/dota2-assets/`
+3. 前端资源基址目前硬编码在 `web/src/engine/vfx/VpcfRuntime.ts` 的 `BASE_PARTICLES_URL = '/assets/particles/'`，以及页面通过 `/assets/...` 引用模型。两种做法：
+   - **推荐**：Nginx 把 `/assets/` 反代到 CDN/OSS，本地不存资产（`location /assets/ { proxy_pass https://cdn.example.com/dota2-assets/; }`），代码零改动
+   - 或者修改 `BASE_PARTICLES_URL` 后执行 `npm run build:web` 重新构建
+
+粒子系统库已按目录切成 365 个分片（索引 3.19 MB），前端**按需拉取**当前回放真正用到的分片，单场通常只需 1–2 MB 的 systems JSON。
+
+## 8. 验证清单
+
+```bash
+curl -s localhost:3456/api/health            # ok=true, extractorReady=true
+curl -s localhost:3456/api/replays           # 应列出 demo-3d-showcase 与 9103756331
+curl -sI localhost:3456/assets/particles/vfx_manifest.json                    # 200, ~3.2 MB
+curl -sI localhost:3456/assets/particles/vfx/particles__units__heroes__hero_lina.json   # 200
+curl -s "localhost:3456/api/replays/9103756331/chunks/0" -o /dev/null -w '%{http_code} %{size_download}\n'
+```
+
+客户端解析模式额外检查：
+
+```bash
+# wasm 产物是否就位（health 里的 clientExtraction.wasm 应为 true）
+curl -s localhost:3456/api/health | grep -o '"wasm":[a-z]*'
+curl -sI localhost:3456/wasm/dota3d-extract.wasm        # 200, Content-Type: application/wasm
+# 代理只接受官方回放域名
+curl -s "localhost:3456/api/replay/proxy?url=http://127.0.0.1/x"   # 400 invalid_replay_url
+curl -s "localhost:3456/api/replay/resolve?matchId=abc"            # 400 invalid_match_id
+```
+
+浏览器打开后：3D 地图加载 → 选择 `9103756331` → 拖动时间轴应看到英雄、小兵、技能特效（粒子）。
+
+## 9. 容量规划
+
+| 项 | 单场（35 分钟、5 Hz） |
+|---|---|
+| 原始 `.dem.bz2` | 约 35 MB（永久保留，不自动删除） |
+| 3D 分片 `chunks/` | 约 23–28 MB |
+| 合计 | **约 58 MB** |
+
+长期归档建议定期把 `data/replays/<id>/chunks/` 转移到对象存储，本地只保留最近 N 天；`data/replays/` 会随场次线性增长。
+
+## 10. 常见问题
+
+**`extractorReady: false`**
+`bin/dota3d-extract` 不存在或无执行权限：`chmod +x bin/dota3d-extract`。
+
+**下载回放失败（`despatch`/超时）**
+服务端需要访问 Valve 官方回放边缘（境外）。国内节点请确认国际出口可用，或改用香港/新加坡地域部署下载层。
+
+**技能特效只有一部分**
+确认 `assets/particles/vfx/` 下的分片齐全（本包已含 365 个），且 `vfx_manifest.json` 的 `systemCount` 为 `34688`。
+
+**上传大录像失败**
+Nginx 需放开 `client_max_body_size`；直连 Node 则无此限制。
+
+**客户端解析模式下进度条不动**
+浏览器解析一场 35 分钟的对局约需 40–60 秒（同一场在服务器上约 8 秒），必须有进度反馈。若卡在 0%，检查浏览器控制台是否加载失败：`wasm_exec.js` 与 `.wasm` 必须来自**同一次** `npm run build:wasm`，版本不匹配会直接加载失败。
+
+**只想跑纯静态站（零后端）**
+客户端解析模式本身不依赖后端解析，但浏览器无法直接下载 Valve 回放。如果让用户自己提供 `.dem`（Dota 2 客户端 `replays/` 目录，或第三方工具下载），就完全不需要 `/api/replay/proxy`，把 `web/dist/` 与 `assets/` 丢到任意静态托管即可。
+
+**重新生成 WASM（升级 Go 之后）**
+```bash
+npm run build:wasm   # 需要 Go 1.25+，会一并复制匹配版本的工具链 wasm_exec.js
+npm run build:web
+```
