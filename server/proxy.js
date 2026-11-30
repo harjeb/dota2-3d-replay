@@ -7,16 +7,20 @@
  * Verified against `replay121.valve.net`: plain HTTP answers 403 with no CORS header, and
  * HTTPS fails the TLS handshake.
  *
- * So the server keeps exactly two jobs — resolve a match to an official URL, and stream those
- * bytes onward. Parsing, 3D extraction, rendering and storage all happen in the browser, which
- * means this process needs no Go toolchain, no replay storage and almost no memory.
+ * So the server keeps exactly three jobs — resolve a match to an official URL, stream those
+ * bytes onward, and keep a bounded copy so the same match is not pulled from Valve twice.
+ * Parsing, 3D extraction, rendering and storage all happen in the browser.
  */
+import { createReadStream } from 'node:fs';
 import { lookup } from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
+import { basename } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { isReplayUrl, replayUrlIsFor, discoverReplay } from './downloader/discovery.js';
 
 const MAX_MATCH_ID = /^[1-9]\d{4,14}$/;
+const SAFE_CACHE_KEY = /^[A-Za-z0-9._-]{1,128}$/;
 
 /** Rejects every address range that could reach something other than Valve's public edges. */
 function isPublicIPv4(ip) {
@@ -52,24 +56,106 @@ function resolvePublicIPv4(hostname) {
 }
 
 /**
- * Streams an official replay to the client, honouring `Range` so the browser can resume.
- * The socket is pinned to the resolved address, so a second lookup cannot redirect it.
+ * Cache key for a replay URL: the file name, which is already `<matchId>_<salt>.dem.bz2`, so
+ * the same match is shared between clusters and the entry is readable on disk.
  */
-export async function streamReplay(targetUrl, req, res) {
+function cacheKeyFor(target) {
+  try {
+    const name = basename(new URL(target).pathname);
+    return SAFE_CACHE_KEY.test(name) ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Streams a local file honouring a single `Range` header, so the browser can seek. */
+async function sendFileWithRange(filePath, size, req, res) {
+  const headers = {
+    'Content-Type': 'application/octet-stream',
+    'Accept-Ranges': 'bytes',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
+  };
+
+  const range = req.headers.range;
+  if (!range) {
+    res.writeHead(200, { ...headers, 'Content-Length': String(size) });
+    try {
+      await pipeline(createReadStream(filePath), res);
+    } catch {
+      res.destroy();
+    }
+    return;
+  }
+
+  const match = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+  let start = match?.[1] ? Number(match[1]) : null;
+  let end = match?.[2] ? Number(match[2]) : null;
+  if (start === null && end !== null) {
+    start = Math.max(0, size - end); // suffix range: the last N bytes
+    end = size - 1;
+  }
+  if (start === null) start = 0;
+  if (end === null || end >= size) end = size - 1;
+
+  if (!match || start > end || start >= size) {
+    res.writeHead(416, { ...headers, 'Content-Range': `bytes */${size}` });
+    res.end();
+    return;
+  }
+
+  res.writeHead(206, {
+    ...headers,
+    'Content-Range': `bytes ${start}-${end}/${size}`,
+    'Content-Length': String(end - start + 1),
+  });
+  try {
+    await pipeline(createReadStream(filePath, { start, end }), res);
+  } catch {
+    res.destroy();
+  }
+}
+
+/**
+ * Fetches an official replay and forwards it. When the whole file is being downloaded and a
+ * cache is configured, the same stream is teed to `<key>.part`, promoted on success and
+ * discarded if the transfer fails or the client goes away.
+ */
+export async function streamReplay(targetUrl, req, res, { cache = null } = {}) {
   const url = new URL(targetUrl);
   let address;
   try {
     address = await resolvePublicIPv4(url.hostname);
   } catch (err) {
-    return res.status(400).json({ error: err.code || 'unresolvable_replay_host' });
+    res.status(400).json({ error: err.code || 'unresolvable_replay_host' });
+    return;
   }
+
+  const key = cache ? cacheKeyFor(targetUrl) : null;
+  // Partial requests, and a key that is already being written, pass through uncached.
+  const canCache = Boolean(cache && key && !req.headers.range && !cache.isWriting(key));
+  let cacheStream = null;
+  if (canCache) {
+    cache.beginWrite(key);
+    cacheStream = cache.openWriteStream(key);
+  }
+  let caching = false;
 
   const transport = url.protocol === 'https:' ? https : http;
   const headers = {};
   if (req.headers.range) headers.Range = req.headers.range;
-  if (req.headers['if-none-match']) headers['If-None-Match'] = req.headers['if-none-match'];
 
-  return await new Promise((resolve) => {
+  await new Promise((resolve) => {
+    let settled = false;
+    const finish = async (committed) => {
+      if (settled) return;
+      settled = true;
+      if (!canCache) return resolve();
+      if (committed) await cache.commit(key);
+      else await cache.abort(key);
+      resolve();
+    };
+
     const upstream = transport.request(
       {
         protocol: url.protocol,
@@ -82,19 +168,25 @@ export async function streamReplay(targetUrl, req, res) {
         agent: false,
       },
       (up) => {
-        const passthrough = ['content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified'];
-        for (const key of passthrough) {
-          if (up.headers[key]) res.setHeader(key, up.headers[key]);
+        caching = canCache && up.statusCode === 200;
+        if (cacheStream && !caching) cacheStream.destroy();
+
+        for (const name of ['content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
+          if (up.headers[name]) res.setHeader(name, up.headers[name]);
         }
         res.setHeader('Content-Type', 'application/octet-stream');
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
+        res.setHeader('X-Replay-Cache', canCache ? (caching ? 'MISS' : 'BYPASS') : 'OFF');
         res.statusCode = up.statusCode ?? 502;
+
+        if (caching) up.pipe(cacheStream);
         up.pipe(res);
-        up.on('end', () => resolve(undefined));
+
+        up.on('end', () => void finish(caching));
         up.on('error', () => {
           res.destroy();
-          resolve(undefined);
+          void finish(false);
         });
       },
     );
@@ -102,16 +194,24 @@ export async function streamReplay(targetUrl, req, res) {
     upstream.on('error', (err) => {
       if (!res.headersSent) res.status(502).json({ error: 'upstream_failed', message: err.message });
       else res.destroy();
-      resolve(undefined);
+      void finish(false);
     });
-    // Client aborted (tab closed, seek): stop pulling bytes.
-    req.on('close', () => upstream.destroy());
+    // Client aborted (tab closed, seek): stop pulling bytes and drop the partial entry.
+    req.on('close', () => {
+      upstream.destroy();
+      void finish(false);
+    });
     upstream.end();
   });
 }
 
-/** Registers the two endpoints the client-side extractor needs. */
-export function registerReplayProxy(app, { log = console.log } = {}) {
+/**
+ * Registers the endpoints the client-side extractor needs.
+ *
+ * `gate` bounds how many replays are in flight at once; `cache` keeps finished downloads so
+ * repeat viewers of the same match skip Valve entirely.
+ */
+export function registerReplayProxy(app, { log = console.log, cache = null, gate = null } = {}) {
   // 1) Resolve a match id to an official replay URL (OpenDota / optional Steam GC).
   app.get('/api/replay/resolve', async (req, res) => {
     const matchId = String(req.query.matchId ?? '').trim();
@@ -127,18 +227,55 @@ export function registerReplayProxy(app, { log = console.log } = {}) {
       if (!found.ok) {
         return res.status(404).json({ error: found.reason, message: found.detail || found.reason });
       }
-      return res.json({ ok: true, matchId, url: found.replayUrl, source: found.source });
+      const key = cache ? cacheKeyFor(found.replayUrl) : null;
+      const hit = key ? await cache.lookup(key) : null;
+      return res.json({
+        ok: true,
+        matchId,
+        url: found.replayUrl,
+        source: found.source,
+        cached: Boolean(hit),
+      });
     } catch (err) {
       return res.status(500).json({ error: 'resolve_failed', message: err?.message || 'lookup failed' });
     }
   });
 
-  // 2) Stream the replay bytes, adding the CORS headers the browser needs.
+  // 2) Stream the replay bytes, adding the CORS headers a browser needs.
   app.get('/api/replay/proxy', async (req, res) => {
     const target = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     if (!isReplayUrl(target)) {
       return res.status(400).json({ error: 'invalid_replay_url', message: 'Only official Valve / Perfect World hosts' });
     }
-    await streamReplay(target, req, res);
+
+    // A cached replay costs no upstream connection, so it is served without taking a slot.
+    const key = cache ? cacheKeyFor(target) : null;
+    const hit = key ? await cache.lookup(key) : null;
+    if (hit) {
+      await cache.touch(key);
+      res.setHeader('X-Replay-Cache', 'HIT');
+      await sendFileWithRange(hit.path, hit.size, req, res);
+      return;
+    }
+
+    let release = null;
+    if (gate) {
+      try {
+        release = await gate.acquire();
+      } catch (err) {
+        res.setHeader('Retry-After', '30');
+        res.status(503).json({
+          error: err.code || 'server_busy',
+          message: 'Too many replays are being fetched right now; retry shortly.',
+          ...gate.snapshot(),
+        });
+        return;
+      }
+    }
+    try {
+      await streamReplay(target, req, res, { cache });
+    } finally {
+      release?.();
+    }
   });
 }

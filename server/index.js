@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { loadResolvedAssetManifest, saveMapTransform } from './assetsScanner.js';
 import { createReplayPipeline } from './pipeline.js';
 import { registerReplayProxy } from './proxy.js';
+import { createReplayCache, DEFAULT_CACHE_BYTES } from './replayCache.js';
+import { createTaskGate, DEFAULT_MAX_CONCURRENT } from './taskGate.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
@@ -19,15 +21,28 @@ const EXTRACTOR_BIN = resolve(process.env.DOTA3D_EXTRACT_BIN || join(ROOT, 'bin'
 const WEB_DIST = resolve(ROOT, 'web', 'dist');
 const PORT = Number(process.env.PORT || 3456);
 
+// Repeat viewers of the same match should not make the server pull it from Valve again.
+const REPLAY_CACHE_DIR = resolve(process.env.REPLAY_CACHE_DIR || join(DATA_DIR, 'cache', 'replay'));
+const REPLAY_CACHE_MAX_BYTES = Math.max(0, Number(process.env.REPLAY_CACHE_MAX_BYTES || DEFAULT_CACHE_BYTES));
+// How many replays may be in flight at once (proxied downloads). Further callers queue.
+const MAX_CONCURRENT_REPLAYS = Math.max(1, Number(process.env.MAX_CONCURRENT_REPLAYS || DEFAULT_MAX_CONCURRENT));
+const REPLAY_QUEUE_LIMIT = Math.max(0, Number(process.env.REPLAY_QUEUE_LIMIT || 40));
+
 const SAFE_ID = /^[A-Za-z0-9._-]{1,64}$/;
 
 export function createServerApp() {
   const app = express();
+  const log = (msg) => console.log(`[3d-replay] ${msg}`);
   const pipeline = createReplayPipeline({
     dataDir: DATA_DIR,
     extractorBin: EXTRACTOR_BIN,
-    log: (msg) => console.log(`[3d-replay] ${msg}`),
+    log,
   });
+  const replayCache =
+    REPLAY_CACHE_MAX_BYTES > 0
+      ? createReplayCache({ dir: REPLAY_CACHE_DIR, maxBytes: REPLAY_CACHE_MAX_BYTES, log })
+      : null;
+  const replayGate = createTaskGate({ max: MAX_CONCURRENT_REPLAYS, queueLimit: REPLAY_QUEUE_LIMIT, label: 'replay' });
 
   // Allow CORS in local dev (Vite proxy or direct cross-port requests)
   app.use((req, res, next) => {
@@ -47,7 +62,7 @@ export function createServerApp() {
   // Serve user-supplied 3D models, maps, heightmaps & textures directly
   app.use('/assets', express.static(ASSETS_DIR, { maxAge: 0, etag: true }));
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
     res.json({
       ok: true,
       extractorReady: existsSync(EXTRACTOR_BIN),
@@ -61,11 +76,16 @@ export function createServerApp() {
         resolve: '/api/replay/resolve',
         proxy: '/api/replay/proxy',
       },
+      replayCache: replayCache ? await replayCache.stats() : { disabled: true },
+      replayConcurrency: replayGate.snapshot(),
     });
   });
 
   // Resolve + stream official replays so the client-side extractor has bytes to parse.
-  registerReplayProxy(app, { log: (msg) => console.log(`[3d-replay] ${msg}`) });
+  app.get('/api/replay/cache', async (_req, res) => {
+    res.json(replayCache ? await replayCache.stats() : { disabled: true });
+  });
+  registerReplayProxy(app, { log, cache: replayCache, gate: replayGate });
 
   // List all available parsed 3D replays
   app.get('/api/replays', async (_req, res) => {
@@ -218,12 +238,17 @@ export function createServerApp() {
     });
   }
 
-  return { app, pipeline };
+  return { app, pipeline, replayCache, replayGate };
 }
 
 async function boot() {
-  const { app, pipeline } = createServerApp();
+  const { app, pipeline, replayCache, replayGate } = createServerApp();
   await loadResolvedAssetManifest(ASSETS_DIR);
+  if (replayCache) {
+    await replayCache.ensureDir();
+    const stats = await replayCache.evict();
+    console.log(`[3d-replay] replay cache: ${(stats.bytes / 1048576).toFixed(1)} MB held, limit ${(replayCache.maxBytes / 1048576).toFixed(0)} MB`);
+  }
 
   // No sample replay is generated or imported: the library starts empty and fills up as
   // replays are downloaded or uploaded. `npm run demo:generate` can seed one on demand.
@@ -231,6 +256,7 @@ async function boot() {
     console.log(`[dota2-3d-replay] server listening on http://localhost:${PORT}`);
     console.log(`[dota2-3d-replay] replays dir: ${pipeline.replaysDir}`);
     console.log(`[dota2-3d-replay] custom 3D assets dir: ${ASSETS_DIR}`);
+    console.log(`[dota2-3d-replay] max concurrent replays: ${replayGate.snapshot().max}`);
     console.log(`[dota2-3d-replay] Go extractor: ${existsSync(EXTRACTOR_BIN) ? EXTRACTOR_BIN : 'NOT BUILT (run npm run build:extractor)'}`);
   });
 }

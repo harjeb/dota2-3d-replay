@@ -70,8 +70,25 @@ curl -s http://127.0.0.1:3456/api/health
 | `DOTA3D_EXTRACT_BIN` | `<项目>/bin/dota3d-extract` | 提取器可执行文件路径 |
 | `OPENDOTA_API_KEY` | 空 | 提高 OpenDota 查址速率限制 |
 | `STEAM_RETRIEVER_URL` / `STEAM_RETRIEVER_SECRET` | 空 | 自托管 Steam GC 服务，用于获取刚打完对局的 `cluster + replay_salt` |
+| `REPLAY_CACHE_DIR` | `<data>/cache/replay` | 回放下载缓存目录 |
+| `REPLAY_CACHE_MAX_BYTES` | `2147483648`（2 GiB）| 缓存总容量上限，超出后按最近最少使用淘汰；设为 `0` 关闭缓存 |
+| `MAX_CONCURRENT_REPLAYS` | `20` | 同时进行的回放下载数，超出的请求进入队列 |
+| `REPLAY_QUEUE_LIMIT` | `40` | 等待队列长度；队满时返回 `503` + `Retry-After: 30` |
 
-提取任务是**串行排队**的（`server/pipeline.js` 里的 FIFO 槽位），同一时刻只跑一个 Go 提取器进程，因此内存占用可预测，无需额外并发参数。
+### 缓存与并发
+
+**回放缓存**：同一场比赛被多个人打开时，服务器只从 Valve 拉一次。缓存以 URL 的文件名（`<比赛ID>_<salt>.dem.bz2`）为键，因此不同集群、不同用户命中的是同一份。命中时直接从磁盘流式下发，**不占用并发额度**；响应头 `X-Replay-Cache: HIT / MISS / BYPASS / OFF` 可以判断来源。带 `Range` 的请求（断点续传/拖动进度）不写缓存，直接透传。
+
+缓存写入先落到 `<key>.part`，下载完整后才改名，所以**不会把半截文件当成命中**。启用缓存时请在 systemd 里扩大 `ReadWritePaths`（默认写在 `REPLAY_DATA_DIR/cache/replay`）。
+
+**并发限流**：`MAX_CONCURRENT_REPLAYS` 限制同时进行的回放下载数（默认 20）。超出的请求排队，队满返回 503。缓存命中的请求不占额度，所以热门比赛几乎不消耗并发。查看实时状态：
+
+```bash
+curl -s localhost:3456/api/health | grep -o '"replayConcurrency":{[^}]*}'
+curl -s localhost:3456/api/replay/cache
+```
+
+提取任务另外是**串行排队**的（`server/pipeline.js` 里的 FIFO 槽位），同一时刻只跑一个 Go 提取器进程，因此内存占用可预测。
 
 ## 5. systemd 托管（推荐）
 
