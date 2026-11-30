@@ -186,7 +186,19 @@ R2 bucket → Settings → CORS Policy，粘贴：
 
 **3) 绑定自定义域名**
 
-R2 bucket → Settings → Public access → Connect a custom domain（如 `cdn.example.com`）。`<bucket>.<account>.r2.dev` 那个测试域名有速率限制，只能用来验证，不要上线用。
+R2 bucket → **Settings → Public access → Custom Domains → Connect Domain**，填一个子域名（如 `cdn.example.com`），Continue → 确认它要添加的 DNS 记录 → Connect Domain。Cloudflare 会自动建好 CNAME 并签发证书。
+
+前提是**该域名已经托管在同一个 Cloudflare 账号下**（NS 指向 Cloudflare）—— 它要往你的 DNS 区里写记录。域名不在 Cloudflare 的话，要么把 NS 转过去（会影响现有解析），要么单独买一个便宜域名专用于 CDN。
+
+**这一步不是可选项，`r2.dev` 只是开发地址**：官方文档明确说它**不支持缓存**、不支持 WAF 和 bot 管理。也就是说走 r2.dev 的每个请求都直接回源 R2，Cloudflare 的边缘缓存完全用不上。我们的实测（22 MB/s 直接读 R2）就是无缓存的表现，换成 Custom Domain 之后会更快。
+
+**绑定后必须配一条 Cache Everything 规则**，否则 `.glb` 和 `.json` 依然不会被缓存 —— Cloudflare 默认只缓存特定扩展名（图片/JS/CSS 等），`.glb` 不在其中：
+
+Cloudflare Dashboard → **Caching → Cache Rules → Create rule**
+
+- 匹配：`Hostname equals cdn.example.com`
+- 设置：**Cache eligibility → Eligible for cache**（即 Cache Everything）
+- 建议同时开 **Smart Tiered Cache**，让边缘节点少回源 R2
 
 **4) 上线前验证**
 
