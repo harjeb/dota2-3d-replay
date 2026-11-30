@@ -118,15 +118,49 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## 7. 把 assets 放到 OSS / CDN（可选但推荐）
 
-`assets/` 首访流量较大，公网站点建议：
+`assets/` 是首访流量的大头，公网站点建议整体交给 CDN。
 
-1. 把 `assets/` 全量上传到 OSS bucket（例如 `oss://your-bucket/dota2-assets/`）
-2. CDN 回源 OSS，域名如 `https://cdn.example.com/dota2-assets/`
-3. 前端资源基址目前硬编码在 `web/src/engine/vfx/VpcfRuntime.ts` 的 `BASE_PARTICLES_URL = '/assets/particles/'`，以及页面通过 `/assets/...` 引用模型。两种做法：
-   - **推荐**：Nginx 把 `/assets/` 反代到 CDN/OSS，本地不存资产（`location /assets/ { proxy_pass https://cdn.example.com/dota2-assets/; }`），代码零改动
-   - 或者修改 `BASE_PARTICLES_URL` 后执行 `npm run build:web` 重新构建
+**要传的是整个 `assets/`（约 2.4 GB / 7,382 个文件）**，不是只传粒子那 1.8 GB：
 
-粒子系统库已按目录切成 365 个分片（索引 3.19 MB），前端**按需拉取**当前回放真正用到的分片，单场通常只需 1–2 MB 的 systems JSON。
+| 目录 | 体积 | 什么时候被拉 |
+|---|---|---|
+| `map/map.glb` | 69 MB | **每场必拉**（3D 地图） |
+| `heroes/*.glb` | 452 MB | 本场 10 个英雄，中位 1.9 MB/个 → 约 19–35 MB/场 |
+| `particles/` | 1.8 GB | 按需：索引 3.2 MB + 分片 1–2 MB，长尾模型随用到才拉 |
+| `ui/` | 53 MB | HUD 图标，2,227 个小文件 |
+| `units/ buildings/ wards/` | 30 MB | 兵线/建筑/眼位模型 |
+
+单场首访合计约 95–120 MB，其中地图和英雄模型占了绝大部分。粒子虽然总量最大，却是按需加载的。
+
+**做法：用 301 重定向，不要用反向代理。**
+
+```nginx
+# 正确：浏览器直接去 CDN，流量不过源站
+location /assets/ {
+    return 301 https://cdn.example.com/dota2-assets$request_uri;
+}
+```
+
+```nginx
+# 错误：字节要先回到源站再发给用户，带宽费一分钱都省不掉
+location /assets/ {
+    proxy_pass https://cdn.example.com/dota2-assets/;
+}
+```
+
+301 会被浏览器缓存，同一个资源下次连这一跳都省了。CDN 侧有两个要求：
+
+1. **必须返回 `Access-Control-Allow-Origin: *`** —— `.glb` 由 `THREE.GLTFLoader` 跨域 fetch 加载，缺这个头会导致所有模型加载失败（控制台会看到 CORS 报错，而不是 404）。
+2. **保持原目录结构**，对外路径为 `/assets/<子目录>/...`。
+
+上传示例（阿里云 OSS，用 ossutil）：
+
+```bash
+ossutil cp -r assets/ oss://your-bucket/dota2-assets/ --update
+# 存储费按 2.4 GB 约 ¥0.29/月，真正的成本是 CDN 出流 ¥0.2/GB
+```
+
+粒子系统库按目录切成 365 个分片（索引 3.19 MB），前端**按需拉取**当前回放真正用到的分片，单场通常只需 1–2 MB 的 systems JSON。
 
 ## 8. 验证清单
 
