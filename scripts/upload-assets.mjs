@@ -120,11 +120,14 @@ function contentTypeFor(name) {
 }
 
 /**
- * Models, textures and particle shards never change once published; `manifest.json` is the
- * calibration file a user edits, so it must always revalidate.
+ * Models, textures and particle shards never change once published.
+ *
+ * Only `manifest.json` at the asset root always revalidates: it is the calibration file a user
+ * edits. `particles/vfx_manifest.json` also ends in "manifest.json" but is a 3.2 MB index of
+ * particle systems, so matching on the suffix would force a revalidation of it on every visit.
  */
-function cacheControlFor(name) {
-  return name.endsWith('manifest.json') ? 'no-cache' : 'public, max-age=604800';
+function cacheControlFor(relPath) {
+  return relPath === 'manifest.json' ? 'no-cache' : 'public, max-age=604800';
 }
 
 async function walk(dir, base = dir, out = []) {
