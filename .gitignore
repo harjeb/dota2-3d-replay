@@ -5,6 +5,8 @@ web/node_modules/
 # Build outputs & compiled binaries
 web/dist/
 bin/
+# WebAssembly extractor + its Go runtime shim (built by scripts/build-wasm.mjs)
+web/public/wasm/
 
 # Runtime downloaded/cached replays (user .dem & extracted chunks)
 data/replays/

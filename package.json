@@ -6,8 +6,11 @@
   "description": "Standalone Dota 2 3D Replay Downloader, Full Spatial Extractor & WebGL Replay Engine",
   "scripts": {
     "build:extractor": "node scripts/build-extractor.mjs",
+    "build:wasm": "node scripts/build-wasm.mjs",
     "build:web": "cd web && npm run build",
     "build": "npm run build:extractor && npm run build:web",
+    "build:all": "npm run build:extractor && npm run build:wasm && npm run build:web",
+    "wasm:harness": "node scripts/wasm-harness.mjs",
     "dev:server": "node server/index.js",
     "dev:web": "cd web && npm run dev",
     "start": "node server/index.js",

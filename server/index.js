@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { loadResolvedAssetManifest, saveMapTransform } from './assetsScanner.js';
 import { ensureDemoReplay, importDota2AiTrace } from './demoReplay.js';
 import { createReplayPipeline } from './pipeline.js';
+import { registerReplayProxy } from './proxy.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
@@ -54,8 +55,18 @@ export function createServerApp() {
       dataDir: DATA_DIR,
       assetsDir: ASSETS_DIR,
       steamGcConfigured: Boolean(process.env.STEAM_RETRIEVER_URL && process.env.STEAM_RETRIEVER_SECRET),
+      // The browser can run the extractor itself via WebAssembly; these endpoints only
+      // resolve and stream official replays that the browser is not allowed to fetch.
+      clientExtraction: {
+        wasm: existsSync(join(WEB_DIST, 'wasm', 'dota3d-extract.wasm')),
+        resolve: '/api/replay/resolve',
+        proxy: '/api/replay/proxy',
+      },
     });
   });
+
+  // Resolve + stream official replays so the client-side extractor has bytes to parse.
+  registerReplayProxy(app, { log: (msg) => console.log(`[3d-replay] ${msg}`) });
 
   // List all available parsed 3D replays
   app.get('/api/replays', async (_req, res) => {
