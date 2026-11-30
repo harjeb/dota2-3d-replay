@@ -74,6 +74,7 @@ curl -s http://127.0.0.1:3456/api/health
 | `REPLAY_CACHE_MAX_BYTES` | `2147483648`（2 GiB）| 缓存总容量上限，超出后按最近最少使用淘汰；设为 `0` 关闭缓存 |
 | `MAX_CONCURRENT_REPLAYS` | `20` | 同时进行的回放下载数，超出的请求进入队列 |
 | `REPLAY_QUEUE_LIMIT` | `40` | 等待队列长度；队满时返回 `503` + `Retry-After: 30` |
+| `ASSET_CDN_BASE` | 空 | 设置后 `/assets/*` 会 **301 重定向**到该地址（如 `https://dota2.fzhj.pro`）。配合 `assets-stubs` 使用：本地只需占位文件，真实字节全部来自 CDN |
 
 ### 缓存与并发
 
@@ -210,7 +211,26 @@ node scripts/check-cdn.mjs https://cdn.example.com
 
 它会检查状态码、`Access-Control-Allow-Origin`、`Cache-Control`（注意 `max-age=0` 会被判失败），并对地图和英雄模型做一次实测测速。**先跑通再切** —— 缺 CORS 头时 Three.js 的表现是模型静默不加载，控制台报的是 CORS 而不是 404，很容易误判成路径问题。
 
-**5) 切流量：用 301，不要用反向代理**
+**5) 切流量：两种方式，任选其一**
+
+**方式 A：应用内重定向（推荐，不需要装 nginx）**
+
+启动时设置 `ASSET_CDN_BASE`，服务端会把 `/assets/*` 301 到 CDN：
+
+```bash
+ASSETS_DIR=./assets-stubs \
+ASSET_CDN_BASE=https://dota2.fzhj.pro \
+PORT=3456 node server/index.js
+```
+
+这样本地只要占位镜像，真实字节全部由浏览器直接从 CDN 取。实测：
+
+| | 结果 |
+|---|---|
+| 不带 `ASSET_CDN_BASE` | `/assets/heroes/lina.glb` → 200 但 **0 字节**（模型静默失败）|
+| 带 `ASSET_CDN_BASE` | → **301** → 拿到 **1,495,224 字节** 的真实模型 |
+
+**方式 B：nginx**（如果本来就在用 nginx 做 TLS/反代）
 
 ```nginx
 # 正确：浏览器直接去 CDN，流量不过源站

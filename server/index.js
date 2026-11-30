@@ -20,6 +20,11 @@ const EXTRACTOR_NAME = process.platform === 'win32' ? 'dota3d-extract.exe' : 'do
 const EXTRACTOR_BIN = resolve(process.env.DOTA3D_EXTRACT_BIN || join(ROOT, 'bin', EXTRACTOR_NAME));
 const WEB_DIST = resolve(ROOT, 'web', 'dist');
 const PORT = Number(process.env.PORT || 3456);
+// When set, /assets/* is redirected here instead of being served from disk. That is how a host
+// runs on `assets-stubs` (0-byte placeholders that keep the manifest correct) while the real
+// bytes come from a CDN. A redirect, not a proxy: proxying would pull every download back
+// through this process and defeat the point.
+const ASSET_CDN_BASE = String(process.env.ASSET_CDN_BASE || '').replace(/\/+$/, '');
 
 // Repeat viewers of the same match should not make the server pull it from Valve again.
 const REPLAY_CACHE_DIR = resolve(process.env.REPLAY_CACHE_DIR || join(DATA_DIR, 'cache', 'replay'));
@@ -59,22 +64,31 @@ export function createServerApp() {
     return express.json({ limit: '2mb' })(req, res, next);
   });
 
-  // Models, textures and particle shards are large and effectively immutable, so let clients
-  // keep them for a week instead of revalidating on every visit. `assets/manifest.json` is the
-  // calibration file users edit, so that one always revalidates.
-  app.use(
-    '/assets',
-    express.static(ASSETS_DIR, {
-      etag: true,
-      lastModified: true,
-      maxAge: '7d',
-      setHeaders: (res, filePath) => {
-        if (filePath.endsWith(`${sep}manifest.json`)) {
-          res.setHeader('Cache-Control', 'no-cache');
-        }
-      },
-    }),
-  );
+  // 3D assets. With ASSET_CDN_BASE set, every request is redirected to the CDN so the browser
+  // fetches the real bytes directly; the local tree is then only needed for the manifest scan.
+  if (ASSET_CDN_BASE) {
+    app.get('/assets/*', (req, res) => {
+      const rest = req.path.slice('/assets'.length); // "/map/map.glb"
+      res.redirect(301, `${ASSET_CDN_BASE}${rest}`);
+    });
+  } else {
+    // Models, textures and particle shards are large and effectively immutable, so let clients
+    // keep them for a week instead of revalidating on every visit. `assets/manifest.json` is the
+    // calibration file users edit, so that one always revalidates.
+    app.use(
+      '/assets',
+      express.static(ASSETS_DIR, {
+        etag: true,
+        lastModified: true,
+        maxAge: '7d',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith(`${sep}manifest.json`)) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      }),
+    );
+  }
 
   app.get('/api/health', async (_req, res) => {
     res.json({
