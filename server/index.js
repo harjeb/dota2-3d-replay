@@ -7,7 +7,6 @@ import { readFile, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadResolvedAssetManifest, saveMapTransform } from './assetsScanner.js';
-import { ensureDemoReplay, importDota2AiTrace } from './demoReplay.js';
 import { createReplayPipeline } from './pipeline.js';
 import { registerReplayProxy } from './proxy.js';
 
@@ -225,18 +224,9 @@ export function createServerApp() {
 async function boot() {
   const { app, pipeline } = createServerApp();
   await loadResolvedAssetManifest(ASSETS_DIR);
-  await ensureDemoReplay(pipeline.replaysDir);
 
-  // Also import real match trace fixture from harjeb/dota2.ai if present so user has a real-match sample too
-  const fixtureTrace = '/home/antigravity/harjeb/dota2.ai/packages/review-engine/test/fixtures/trace-9100904020.json.gz';
-  if (existsSync(fixtureTrace)) {
-    try {
-      await importDota2AiTrace(fixtureTrace, pipeline.replaysDir);
-    } catch (err) {
-      console.warn(`[3d-replay] optional fixture trace import skipped: ${err?.message}`);
-    }
-  }
-
+  // No sample replay is generated or imported: the library starts empty and fills up as
+  // replays are downloaded or uploaded. `npm run demo:generate` can seed one on demand.
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[dota2-3d-replay] server listening on http://localhost:${PORT}`);
     console.log(`[dota2-3d-replay] replays dir: ${pipeline.replaysDir}`);

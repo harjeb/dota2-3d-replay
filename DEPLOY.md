@@ -58,7 +58,7 @@ curl -s http://127.0.0.1:3456/api/health
 # {"ok":true,"extractorReady":true,...}
 ```
 
-打开 `http://<机器IP>:3456` 即为 3D 回放界面。演示回放（`demo-3d-showcase` 与真实对局 `9103756331`）已随包附带，无需联网即可验证。
+打开 `http://<机器IP>:3456` 即为 3D 回放界面。**首次启动录像库是空的** —— 用比赛 ID 下载，或把本地 `.dem` 拖进「录像库」。需要一份离线演示数据时执行 `npm run demo:generate`（服务器不会在启动时自动生成）。
 
 ## 4. 环境变量
 
@@ -115,10 +115,10 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ```bash
 curl -s localhost:3456/api/health            # ok=true, extractorReady=true
-curl -s localhost:3456/api/replays           # 应列出 demo-3d-showcase 与 9103756331
+curl -s localhost:3456/api/replays           # 首次为空 {"replays":[]}，下载一场后才有内容
 curl -sI localhost:3456/assets/particles/vfx_manifest.json                    # 200, ~3.2 MB
 curl -sI localhost:3456/assets/particles/vfx/particles__units__heroes__hero_lina.json   # 200
-curl -s "localhost:3456/api/replays/9103756331/chunks/0" -o /dev/null -w '%{http_code} %{size_download}\n'
+curl -s "localhost:3456/api/replays/<已下载的比赛ID>/chunks/0" -o /dev/null -w '%{http_code} %{size_download}\n'
 ```
 
 客户端解析模式额外检查：
@@ -132,7 +132,7 @@ curl -s "localhost:3456/api/replay/proxy?url=http://127.0.0.1/x"   # 400 invalid
 curl -s "localhost:3456/api/replay/resolve?matchId=abc"            # 400 invalid_match_id
 ```
 
-浏览器打开后：3D 地图加载 → 选择 `9103756331` → 拖动时间轴应看到英雄、小兵、技能特效（粒子）。
+浏览器打开后：3D 地图加载 → 选择一场已下载的回放 → 拖动时间轴应看到英雄、小兵、技能特效（粒子），以及英雄技能与物品的冷却扫描。
 
 ## 9. 容量规划
 

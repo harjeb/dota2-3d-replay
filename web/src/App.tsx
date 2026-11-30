@@ -113,10 +113,10 @@ export function App() {
         // default procedural terrain
       }
       try {
+        // Whatever is in the library: locally parsed replays come first, then server ones.
         const list = await replaySourceRef.current.listReplays();
         if (list.length > 0) {
-          const preferred = list.find((r) => r.id === 'demo-3d-showcase') ?? list[0];
-          setReplayId(preferred.id);
+          setReplayId(list[0].id);
         }
       } catch {
         // user can open library modal

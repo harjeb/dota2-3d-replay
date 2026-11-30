@@ -101,25 +101,33 @@ const rssAfterBig = await sampleServer();
 console.log(`server RSS after large: ${rssAfterBig ? fmt(rssAfterBig) : 'unknown'}`);
 
 // Chunk-shaped load: every viewer scrubbing pulls a stream of ~1 MB gzip payloads.
-const chunkIds = Array.from({ length: 70 }, (_, i) => `chunk_${String(i).padStart(3, '0')}.json.gz`);
-const small = await probe(
-  'chunk streams',
-  smallConcurrency,
-  (user, i) => `/api/replays/9103756331/chunks/${(user + i * smallConcurrency) % chunkIds.length}`,
-  perUserChunks,
-);
+// Chunk-shaped load: every viewer scrubbing pulls a stream of gzip payloads. The replay is
+// discovered rather than hardcoded, because a fresh install ships with an empty library.
+const listRes = await fetch(`${base}/api/replays`);
+const library = listRes.ok ? ((await listRes.json()).replays ?? []) : [];
+const probeReplay = library[0]?.id;
+if (!probeReplay) {
+  console.log('\nno replays in the library; skipping the chunk-stream probe');
+  console.log(`download one first, e.g. curl -X POST ${base}/api/replays/download -H 'Content-Type: application/json' -d '{"matchId":"<id>","hz":15}'`);
+} else {
+  const small = await probe(
+    'chunk streams',
+    smallConcurrency,
+    (user, i) => `/api/replays/${probeReplay}/chunks/${(user + i * smallConcurrency) % 70}`,
+    perUserChunks,
+  );
 
-const rssAfterSmall = await sampleServer();
-console.log(`server RSS after chunks: ${rssAfterSmall ? fmt(rssAfterSmall) : 'unknown'}`);
+  const rssAfterSmall = await sampleServer();
+  console.log(`server RSS after chunks: ${rssAfterSmall ? fmt(rssAfterSmall) : 'unknown'}`);
 
-console.log('\n--- per-viewer budget (wire bytes) ---');
-const bigPerClient = big.wire / bigConcurrency;
-const chunkPerClient = small.wire / smallConcurrency;
-console.log(`large stream : ${fmt(bigPerClient)} per client`);
-console.log(`chunk pulls  : ${fmt(chunkPerClient)} per client (${perUserChunks} chunks)`);
-console.log(`combined     : ${fmt(bigPerClient + chunkPerClient)} per client`);
+  console.log('\n--- per-viewer budget ---');
+  const bigPerClient = big.wire / bigConcurrency;
+  const chunkPerClient = small.wire / smallConcurrency;
+  console.log(`large stream : ${fmt(bigPerClient)} per client`);
+  console.log(`chunk pulls  : ${fmt(chunkPerClient)} per client (${perUserChunks} chunks)`);
+  console.log(`combined     : ${fmt(bigPerClient + chunkPerClient)} per client`);
+  console.log(`server RSS peak: ${rssAfterSmall ? fmt(rssAfterSmall) : 'unknown'}`);
+}
 
-// A 35 minute replay is 70 chunks; scale the measured per-chunk cost to a full watch.
-const perChunk = chunkPerClient / perUserChunks;
-console.log(`\nfull replay (70 chunks): ${fmt(perChunk * 70)} per client (chunks only)`);
-console.log(`server RSS peak: ${rssAfterSmall ? fmt(rssAfterSmall) : 'unknown'}`);
+console.log('\n--- large-stream budget ---');
+console.log(`large stream : ${fmt(big.wire / bigConcurrency)} per client (${BIG})`);
