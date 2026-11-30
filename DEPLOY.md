@@ -249,12 +249,18 @@ S3 端点直接给浏览器用会返回 `400 Bad Request`，因为它要求每�
 
 ### 上 CDN 之后，源站不需要保留完整的 assets
 
-`assetsScanner` 是靠**列目录**决定前端该加载哪些模型的，所以把 `assets/` 整个删掉会让 `/api/assets/manifest` 返回空 —— 地图和英雄全部退回程序化占位模型。但它只读文件名和扩展名，**从不读内容**，因此用占位文件就够了：
+`assetsScanner` 是靠**列目录**决定前端该加载哪些模型的，所以把 `assets/` 整个删掉会让 `/api/assets/manifest` 返回空 —— 地图和英雄全部退回程序化占位模型。但它只读文件名和扩展名，**从不读内容**，因此用占位文件就够了。
+
+**应用包已经自带 `assets-stubs/`**，直接指过去就能跑：
 
 ```bash
-node scripts/make-asset-stubs.mjs --root assets --out assets-stubs
-# 然后把 ASSETS_DIR 指向它
 ASSETS_DIR=/opt/dota2-3d-replay/assets-stubs ./deploy/start.sh
+```
+
+只有在你**替换了资产**（换了模型、加了自定义贴图）之后才需要重新生成：
+
+```bash
+node scripts/make-asset-stubs.mjs --root /path/to/your/assets --out assets-stubs
 ```
 
 实测对比（同一份代码，只换目录）：
