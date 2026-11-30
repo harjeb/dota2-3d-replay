@@ -21,6 +21,7 @@
     "test": "node --test server/test/*.test.js && cd extractor && go test ./..."
   },
   "dependencies": {
+    "compression": "^1.8.2",
     "express": "^4.21.2"
   },
   "engines": {

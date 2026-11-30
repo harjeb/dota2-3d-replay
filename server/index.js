@@ -2,6 +2,7 @@
  * Dota 2 3D Replay Server — Express API + SSE Job Progress + Chunk Streaming + Custom 3D Asset Host.
  */
 import express from 'express';
+import compression from 'compression';
 import { createReadStream, existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -50,6 +51,22 @@ export function createServerApp() {
       ? createReplayCache({ dir: REPLAY_CACHE_DIR, maxBytes: REPLAY_CACHE_MAX_BYTES, log })
       : null;
   const replayGate = createTaskGate({ max: MAX_CONCURRENT_REPLAYS, queueLimit: REPLAY_QUEUE_LIMIT, label: 'replay' });
+
+  // Compression, so this process can serve browsers directly without nginx in front. The wasm
+  // extractor is the reason it matters: 32.7 MB raw versus ~4.8 MB gzipped, which is the
+  // difference between a 14 second and a 2 second first visit on a 20 Mbps link.
+  app.use(
+    compression({
+      filter: (req, res) => {
+        // Already-compressed payloads: the chunk reader sets Content-Encoding: gzip itself.
+        if (res.getHeader('Content-Encoding')) return false;
+        // Server-sent events must not be buffered by a compressor, or progress stops arriving.
+        const type = String(res.getHeader('Content-Type') ?? '');
+        if (type.includes('text/event-stream')) return false;
+        return compression.filter(req, res);
+      },
+    }),
+  );
 
   // Allow CORS in local dev (Vite proxy or direct cross-port requests)
   app.use((req, res, next) => {
@@ -166,7 +183,9 @@ export function createServerApp() {
     const job = pipeline.getJob(req.params.jobId);
     if (!job) return res.status(404).json({ error: 'job_not_found' });
     res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
+    // no-transform: nothing in the chain may buffer or re-encode this stream, or the progress
+    // bar stops updating.
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
