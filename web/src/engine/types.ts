@@ -96,7 +96,11 @@ export interface ReplayManifest {
   stats: ReplayStats;
 }
 
-export type AbilitySnap = [number, number, number]; // [nameIdx, level, cdTenths]
+// [nameIdx, level, cooldownRemainingTenths, cooldownTotalTenths]
+export type AbilitySnap = [number, number, number, number];
+
+// [slotIndex, cooldownRemainingTenths, cooldownTotalTenths]; only slots actually cooling down.
+export type ItemCooldown = [number, number, number];
 
 export interface EntityFrame {
   id: number;
@@ -124,6 +128,7 @@ export interface EntityFrame {
   as?: number;
   it?: number[];
   ab?: AbilitySnap[];
+  icd?: ItemCooldown[];
 }
 
 export interface ReplayFrame {

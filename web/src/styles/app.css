@@ -975,10 +975,12 @@ select {
 .dota-ab-cd-mask {
   position: absolute;
   inset: 0;
-  background: rgba(6, 10, 16, 0.74);
   display: flex;
   align-items: center;
   justify-content: center;
+  /* The .dota-cd-sweep layer draws the shading; this one only carries the digits. */
+  z-index: 3;
+  pointer-events: none;
   font-family: var(--font-mono);
   font-size: 14px;
   font-weight: 800;
@@ -1889,4 +1891,37 @@ select {
     max-width: none;
     flex-wrap: wrap;
   }
+}
+
+/* ---------------------------------------------------------------------------
+   Cooldown overlays (abilities + items)
+   The extractor sends remaining and total cooldown in tenths, so the dark wedge is
+   the remaining fraction of a full turn: full ring right after a cast, gone when ready.
+   --------------------------------------------------------------------------- */
+.dota-cd-sweep {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+  background: conic-gradient(from 0deg, rgba(4, 7, 12, 0.78) var(--cd-sweep, 0deg), transparent 0);
+}
+
+.dota-item-cd-text {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 3;
+  pointer-events: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 800;
+  color: #ffffff;
+  text-shadow: 0 1px 3px #000;
+}
+
+.dota-item-slot.is-on-cd .dota-item-img {
+  filter: saturate(0.45) brightness(0.75);
 }

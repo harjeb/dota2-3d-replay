@@ -933,13 +933,16 @@ func (st *extractorState) readHeroTelemetry(entID, pid, team int32) (nw, lh, dn,
 	return
 }
 
+// itemSlotKeys are the hero inventory handles, in wire order: 6 inventory slots, 3 backpack
+// slots, then the TP and neutral-item slots.
+var itemSlotKeys = [...]string{
+	"m_hItems.0000", "m_hItems.0001", "m_hItems.0002", "m_hItems.0003", "m_hItems.0004", "m_hItems.0005",
+	"m_hItems.0006", "m_hItems.0007", "m_hItems.0008", "m_hItems.0015", "m_hItems.0016",
+}
+
 func (st *extractorState) readHeroItems(e *manta.Entity) Inventory {
-	keys := [...]string{
-		"m_hItems.0000", "m_hItems.0001", "m_hItems.0002", "m_hItems.0003", "m_hItems.0004", "m_hItems.0005",
-		"m_hItems.0006", "m_hItems.0007", "m_hItems.0008", "m_hItems.0015", "m_hItems.0016",
-	}
 	var out Inventory
-	for i, key := range keys {
+	for i, key := range itemSlotKeys {
 		out[i] = -1
 		h, ok := ReadUint64(e, key)
 		if !ok {
@@ -964,7 +967,41 @@ func (st *extractorState) readHeroItems(e *manta.Entity) Inventory {
 	return out
 }
 
-func (st *extractorState) readHeroAbilities(e *manta.Entity, rawT float64) []AbilitySnap {
+// readHeroItemCooldowns reports the inventory slots whose item is currently cooling down.
+//
+// Slots that are ready are omitted rather than sent as zeroes: a typical frame has none, and
+// the array would otherwise repeat 11 entries in every frame of every chunk.
+func (st *extractorState) readHeroItemCooldowns(e *manta.Entity) []ItemCooldown {
+	var out []ItemCooldown
+	for slot, key := range itemSlotKeys {
+		h, ok := ReadUint64(e, key)
+		if !ok {
+			continue
+		}
+		idx := HandleToEntityIndex(h)
+		if idx < 0 {
+			continue
+		}
+		itemEnt := st.parser.FindEntity(idx)
+		if itemEnt == nil {
+			continue
+		}
+		// Same field semantics as abilities: remaining seconds, plus the full length.
+		remaining, _ := ReadFloat64(itemEnt, "m_fCooldown")
+		if remaining <= 0 {
+			continue
+		}
+		total, _ := ReadFloat64(itemEnt, "m_flCooldownLength")
+		out = append(out, ItemCooldown{
+			int32(slot),
+			int32(math.Round(remaining * 10)),
+			int32(math.Round(math.Max(0, total) * 10)),
+		})
+	}
+	return out
+}
+
+func (st *extractorState) readHeroAbilities(e *manta.Entity) []AbilitySnap {
 	out := make([]AbilitySnap, 0, 6)
 	for slot := 0; slot < 8; slot++ {
 		h, ok := ReadUint64(e, fmt.Sprintf("m_vecAbilities.%04d", slot), fmt.Sprintf("m_hAbilities.%04d", slot))
@@ -984,12 +1021,17 @@ func (st *extractorState) readHeroAbilities(e *manta.Entity, rawT float64) []Abi
 			continue
 		}
 		lv, _ := ReadInt32(abEnt, "m_iLevel")
-		cdEnd, _ := ReadFloat64(abEnt, "m_fCooldown")
-		cdRem := 0.0
-		if cdEnd > rawT {
-			cdRem = cdEnd - rawT
-		}
-		out = append(out, AbilitySnap{st.strings.Intern(name), lv, int32(math.Round(cdRem * 10))})
+		// m_fCooldown counts *down* in seconds alongside the match clock; m_flCooldownLength is
+		// the full length. Treating m_fCooldown as an end timestamp (as this once did) reads as
+		// always-ready, because a remaining cooldown is never greater than the current time.
+		cdRemaining, _ := ReadFloat64(abEnt, "m_fCooldown")
+		cdTotal, _ := ReadFloat64(abEnt, "m_flCooldownLength")
+		out = append(out, AbilitySnap{
+			st.strings.Intern(name),
+			lv,
+			int32(math.Round(math.Max(0, cdRemaining) * 10)),
+			int32(math.Round(math.Max(0, cdTotal) * 10)),
+		})
 		if len(out) >= 6 {
 			break
 		}
@@ -1149,7 +1191,8 @@ func (st *extractorState) sampleFrame(rawT float64) error {
 			nw, lh, dn, kl, dt, as := st.readHeroTelemetry(id, pid, team)
 			ef.NW, ef.LH, ef.DN, ef.KL, ef.DT, ef.AS = nw, lh, dn, kl, dt, as
 			ef.It = st.frames.inventoryDelta(id, st.readHeroItems(e))
-			ef.Ab = st.readHeroAbilities(e, rawT)
+			ef.Ab = st.readHeroAbilities(e)
+			ef.Icd = st.readHeroItemCooldowns(e)
 			if team == 2 {
 				radNW += nw
 			} else if team == 3 {

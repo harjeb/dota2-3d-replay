@@ -1,7 +1,7 @@
 import { Crosshair, X } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
 import { heroPortraitCdnUrl } from '../api/client';
-import type { EntityFrame, HeroDescriptor } from '../engine/types';
+import type { EntityFrame, HeroDescriptor, ItemCooldown } from '../engine/types';
 import {
   type AbilityMeta,
   type DotaUiI18n,
@@ -38,12 +38,25 @@ interface PreparedAbility {
   key: string;
   lv: number;
   cdTenths: number;
+  cdTotalTenths: number;
   meta: AbilityMeta | undefined;
   maxLv: number;
   hotkey: string;
   isUlt: boolean;
   isShard: boolean;
   isScepter: boolean;
+}
+
+/** Cooldown sweep in degrees: full ring when the ability was just cast, empty when ready. */
+function sweepDegrees(remainingTenths: number, totalTenths: number): number {
+  if (remainingTenths <= 0) return 0;
+  if (totalTenths <= 0) return 360;
+  return Math.round(Math.min(1, remainingTenths / totalTenths) * 360);
+}
+
+function formatCooldown(remainingTenths: number): string {
+  const seconds = remainingTenths / 10;
+  return seconds >= 10 ? String(Math.round(seconds)) : seconds.toFixed(1);
 }
 
 function pickAtLevel<T>(arr: T[] | undefined, lv: number): T | undefined {
@@ -58,18 +71,18 @@ function formatNumSeries(arr: number[] | undefined, suffix = ''): string {
 }
 
 function prepareHeroAbilities(
-  rawAbs: Array<[number, number, number]>,
+  rawAbs: Array<[number, number, number, number]>,
   strings: string[],
   db: DotaUiI18n | null,
 ): { innate: PreparedAbility | null; main: PreparedAbility[] } {
   const entries = rawAbs
     .filter(([idx]) => idx >= 0 && Boolean(strings[idx]))
-    .map(([idx, lv, cdTenths]) => {
+    .map(([idx, lv, cdTenths, cdTotalTenths]) => {
       const key = strings[idx];
       const meta = getAbilityMeta(key, db);
       const type = meta?.type ?? 'basic';
       const maxLv = Math.max(meta?.maxLv ?? (type === 'ult' ? 3 : type === 'innate' ? 1 : 4), lv);
-      return { key, lv, cdTenths, meta, type, maxLv };
+      return { key, lv, cdTenths, cdTotalTenths, meta, type, maxLv };
     });
 
   // Pick single primary Innate slot (prefer non-hidden innate, then first innate)
@@ -102,6 +115,7 @@ function prepareHeroAbilities(
     key: e.key,
     lv: e.lv,
     cdTenths: e.cdTenths,
+    cdTotalTenths: e.cdTotalTenths,
     meta: e.meta,
     maxLv: e.maxLv,
     hotkey: e.type === 'ult' ? 'R' : (hotkeys[i] ?? ''),
@@ -115,6 +129,7 @@ function prepareHeroAbilities(
         key: primaryInnate.key,
         lv: Math.max(1, primaryInnate.lv),
         cdTenths: primaryInnate.cdTenths,
+        cdTotalTenths: primaryInnate.cdTotalTenths,
         meta: primaryInnate.meta,
         maxLv: primaryInnate.maxLv,
         hotkey: '',
@@ -176,9 +191,16 @@ const AbilitySlot: React.FC<{
           <span className="dota-ab-mana">{manaVal}</span>
         )}
         {cdActive && (
-          <div className="dota-ab-cd-mask">
-            <span>{(ab.cdTenths / 10).toFixed(ab.cdTenths >= 100 ? 0 : 1)}</span>
-          </div>
+          <>
+            {/* Dota 2 sweeps the dark overlay clockwise as the cooldown burns down. */}
+            <div
+              className="dota-cd-sweep"
+              style={{ '--cd-sweep': `${sweepDegrees(ab.cdTenths, ab.cdTotalTenths)}deg` } as React.CSSProperties}
+            />
+            <div className="dota-ab-cd-mask">
+              <span>{formatCooldown(ab.cdTenths)}</span>
+            </div>
+          </>
         )}
       </div>
 
@@ -269,12 +291,14 @@ const ItemSlot: React.FC<{
   lang: 'zh' | 'en';
   db: DotaUiI18n | null;
   variant: 'main' | 'backpack' | 'tp' | 'neutral';
-}> = ({ itemKey, lang, db, variant }) => {
+  cd?: ItemCooldown;
+}> = ({ itemKey, lang, db, variant, cd }) => {
   const [iconErr, setIconErr] = useState(false);
   const meta: ItemMeta | undefined = itemKey ? getItemMeta(itemKey, db) : undefined;
   const name = itemKey ? getItemName(itemKey, lang, db) : '';
   const altName = itemKey ? (lang === 'zh' ? meta?.en : meta?.zh) : '';
   const desc = getItemDesc(meta, lang);
+  const cdActive = Boolean(cd && cd[1] > 0);
 
   const emptyPlaceholder =
     variant === 'tp'
@@ -286,7 +310,7 @@ const ItemSlot: React.FC<{
         : '';
 
   return (
-    <div className={`dota-item-slot is-${variant} ${itemKey ? 'has-item' : 'is-empty'}`}>
+    <div className={`dota-item-slot is-${variant} ${itemKey ? 'has-item' : 'is-empty'} ${cdActive ? 'is-on-cd' : ''}`}>
       {itemKey ? (
         <>
           {!iconErr ? (
@@ -298,6 +322,15 @@ const ItemSlot: React.FC<{
             />
           ) : (
             <span className="dota-item-fallback">{name.slice(0, 2)}</span>
+          )}
+          {cdActive && cd && (
+            <>
+              <div
+                className="dota-cd-sweep"
+                style={{ '--cd-sweep': `${sweepDegrees(cd[1], cd[2])}deg` } as React.CSSProperties}
+              />
+              <span className="dota-item-cd-text">{formatCooldown(cd[1])}</span>
+            </>
           )}
           <div className="dota-tooltip dota-tooltip-right" role="tooltip">
             <div className="dota-tt-head">
@@ -420,6 +453,13 @@ export const UnitInspector: React.FC<Props> = ({
   const backpackItems = [6, 7, 8].map(slotKey);
   const tpItem = slotKey(9);
   const neutralItem = slotKey(10);
+
+  // The extractor sends only slots that are actually cooling down, so index them by slot.
+  const itemCooldowns = useMemo(() => {
+    const map = new Map<number, ItemCooldown>();
+    for (const cd of entity.icd ?? []) map.set(cd[0], cd);
+    return map;
+  }, [entity.icd]);
 
   const st = entity.st ?? 0;
   const hasBkb = Boolean(st & 4);
@@ -595,18 +635,46 @@ export const UnitInspector: React.FC<Props> = ({
         <div className="dota-inv-main">
           <div className="dota-inv-grid">
             {mainItems.map((it, idx) => (
-              <ItemSlot key={`m-${idx}-${it ?? 'empty'}`} itemKey={it} lang={lang} db={db} variant="main" />
+              <ItemSlot
+                key={`m-${idx}-${it ?? 'empty'}`}
+                itemKey={it}
+                lang={lang}
+                db={db}
+                variant="main"
+                cd={itemCooldowns.get(idx)}
+              />
             ))}
           </div>
           <div className="dota-backpack-row" title={lang === 'zh' ? '背包' : 'Backpack'}>
             {backpackItems.map((it, idx) => (
-              <ItemSlot key={`b-${idx}-${it ?? 'empty'}`} itemKey={it} lang={lang} db={db} variant="backpack" />
+              <ItemSlot
+                key={`b-${idx}-${it ?? 'empty'}`}
+                itemKey={it}
+                lang={lang}
+                db={db}
+                variant="backpack"
+                cd={itemCooldowns.get(idx + 6)}
+              />
             ))}
           </div>
         </div>
         <div className="dota-inv-side">
-          <ItemSlot key={`tp-${tpItem ?? 'empty'}`} itemKey={tpItem} lang={lang} db={db} variant="tp" />
-          <ItemSlot key={`neu-${neutralItem ?? 'empty'}`} itemKey={neutralItem} lang={lang} db={db} variant="neutral" />
+          <ItemSlot
+            key={`tp-${tpItem ?? 'empty'}`}
+            itemKey={tpItem}
+            lang={lang}
+            db={db}
+            variant="tp"
+            cd={itemCooldowns.get(9)}
+          />
+          <ItemSlot
+            key={`neu-${neutralItem ?? 'empty'}`}
+            itemKey={neutralItem}
+            lang={lang}
+            db={db}
+            variant="neutral"
+            cd={itemCooldowns.get(10)}
+          />
         </div>
       </div>
     </section>

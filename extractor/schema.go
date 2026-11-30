@@ -142,8 +142,17 @@ type Manifest struct {
 	Stats            ReplayStats          `json:"stats"`
 }
 
-// AbilitySnap encodes [nameStringIdx, level, cooldownRemainingTenths]
-type AbilitySnap [3]int32
+// AbilitySnap encodes [nameStringIdx, level, cooldownRemainingTenths, cooldownTotalTenths].
+//
+// `m_fCooldown` is the cooldown still to run, in seconds, not an end timestamp: it steps down
+// with the match clock. `m_flCooldownLength` is the full length, which lets the HUD draw a
+// sweep rather than only a number.
+type AbilitySnap [4]int32
+
+// ItemCooldown describes one inventory slot whose item is cooling down:
+// [slotIndex, cooldownRemainingTenths, cooldownTotalTenths]. Only slots actually on cooldown
+// are emitted, since most frames have none.
+type ItemCooldown [3]int32
 
 // Inventory holds item string indices for the 6 inventory, 3 backpack, TP and neutral slots.
 // -1 means empty.
@@ -176,8 +185,9 @@ type EntityFrame struct {
 	KL int32         `json:"kl,omitempty"`
 	DT int32         `json:"dt,omitempty"`
 	AS int32         `json:"as,omitempty"`
-	It *Inventory    `json:"it,omitempty"` // present on first appearance in each chunk and on change
-	Ab []AbilitySnap `json:"ab,omitempty"` // [abilityNameIdx, level, cdTenths]
+	It  *Inventory     `json:"it,omitempty"`  // present on first appearance in each chunk and on change
+	Ab  []AbilitySnap  `json:"ab,omitempty"`  // [abilityNameIdx, level, cdRemainingTenths, cdTotalTenths]
+	Icd []ItemCooldown `json:"icd,omitempty"` // inventory slots currently cooling down
 }
 
 type Frame struct {
