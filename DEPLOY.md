@@ -22,7 +22,7 @@ WASM 产物在 `web/dist/wasm/`：`dota3d-extract.wasm`（32.7 MB，gzip 后约 
 
 | 包 | 内容 | 体积 |
 |---|---|---|
-| `dota2-3d-replay-1.1.0-app.tar.gz` | 服务端代码、前端构建产物（含 WASM 提取器）、Go 二进制、依赖、演示回放、部署配置 | 约 131 MB（解压后 185 MB） |
+| `dota2-3d-replay-1.1.0-app.tar.gz` | 服务端代码、前端构建产物（含 WASM 提取器）、Go 二进制、依赖、部署配置 | 约 15 MB（解压后 69 MB） |
 | `dota2-3d-replay-1.1.0-assets.tar.gz` | `assets/`：地图、英雄模型、粒子特效库（34,688 个 vpcf 系统） | 约 1.4 GB（压缩）/ 2.4 GB（解压） |
 
 `assets/` 与代码分开打包，因为它体积大、几乎不变，适合一次性上传到 OSS/CDN。
