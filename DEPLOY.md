@@ -247,6 +247,29 @@ S3 端点直接给浏览器用会返回 `400 Bad Request`，因为它要求每�
 
 粒子系统库按目录切成 365 个分片（索引 3.19 MB），前端**按需拉取**当前回放真正用到的分片，单场通常只需 1–2 MB 的 systems JSON。
 
+### 上 CDN 之后，源站不需要保留完整的 assets
+
+`assetsScanner` 是靠**列目录**决定前端该加载哪些模型的，所以把 `assets/` 整个删掉会让 `/api/assets/manifest` 返回空 —— 地图和英雄全部退回程序化占位模型。但它只读文件名和扩展名，**从不读内容**，因此用占位文件就够了：
+
+```bash
+node scripts/make-asset-stubs.mjs --root assets --out assets-stubs
+# 然后把 ASSETS_DIR 指向它
+ASSETS_DIR=/opt/dota2-3d-replay/assets-stubs ./deploy/start.sh
+```
+
+实测对比（同一份代码，只换目录）：
+
+| | 完整目录（2.4 GB） | 占位镜像（0.7 KB） |
+|---|---|---|
+| `map.model` | ✅ | ✅ |
+| minimap | yes | yes |
+| heroes | 128 | **128** |
+| units / buildings / wards | 55 / 11 / 2 | **55 / 11 / 2** |
+
+占位镜像把 7,381 个文件替换成 0 字节（只占 inode，不占数据块），但**保留真实的 `assets/manifest.json`** —— 那是地图校准配置（缩放/偏移/旋转），用户在界面上调完会写回它。用 `--keep` 可以保留更多文件，例如 `--keep 'vfx_manifest\.json$'`（如果 CDN 没有接管 `/assets`，粒子索引就需要真实内容）。
+
+这样源站的磁盘占用从 2.4 GB 降到几百 KB，而清单完全正确。
+
 ## 8. 验证清单
 
 ```bash
