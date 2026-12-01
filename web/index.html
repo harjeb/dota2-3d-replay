@@ -2,8 +2,17 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#070a0e" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <title>Dota 2 3D Spatial Replay Engine</title>
+    <!-- 资源加载器：CDN 模型持久缓存 + 地图/英雄模型加载进度 + 播放门控（需先于应用模块执行） -->
+    <script src="/assets-loader.js?v=5"></script>
     <meta
       name="description"
       content="Standalone Dota 2 Source 2 replay downloader, full 3D spatial data extractor, and interactive WebGL 3D replay spectator engine with pluggable glTF map and hero model support."
@@ -18,5 +27,10 @@
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <!-- 桌面端顶栏防重叠 / 防裁切补丁（计分板自适配压缩） -->
+    <link rel="stylesheet" href="/hud-fix.css?v=2" />
+    <!-- 移动端响应式 UI 适配与多点触控增强 -->
+    <link rel="stylesheet" href="/mobile-ui.css?v=4" />
+    <script src="/mobile-ui.js?v=3" defer></script>
   </body>
 </html>

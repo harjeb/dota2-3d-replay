@@ -2,6 +2,38 @@
 
 Notable changes, newest first. Versions refer to the release tarballs in `dist-package/`.
 
+## Unreleased
+
+**3D asset loading UI**
+
+- Once a replay is open, the loading overlay no longer blocks the battlefield view: it is
+  replaced by a small earth-ochre spinner ring pinned at the top. Hovering the ring (or
+  tapping it on touch devices) reveals the previous detail panel — per-group progress bars,
+  speed / cache hits, and the skip button — as a tooltip.
+- Before the first game is entered (initial map download), the full panel still shows as
+  before; playback gating is unchanged.
+
+**Top bar overlap / clipping fixes**
+
+- Fixed mobile hero HUD (`.unit-inspector.dota-hud`) stacking behind the top bar: `mobile-ui.css`
+  set `position: relative` on `.dota-hud` (which shares the same `<section>` as `.unit-inspector`),
+  pulling it out of bottom absolute positioning up to the top of `.replay-shell` and causing its
+  ability/item rows and collapse tab (`#m-hud-collapse-btn`) to overlap the top bar. Enforced
+  `position: absolute` on `.unit-inspector`, added top-bar collision clamping and `.transport-bar`
+  ResizeObserver tracking in `mobile-ui.js`, tightened mobile top-bar grid/truncation rules,
+  moved `#m-gesture-toast` to the bottom above the transport bar, and shifted `#d3l-hud` below
+  the minimap when open.
+- Mobile portrait compact hero HUD (`m-hud-collapsed`, now default on portrait): uses a 2-row
+  CSS grid showing miniature ability icons (with cooldown sweeps & tap tooltips) in the upper
+  middle row and shortened HP/MP bars alongside 6 main items + TP/neutral slots on the lower row;
+  tapping the `详情`/`Details` tab expands full KDA, net worth, backpack, and full-size icons.
+- The spinner ring used to sit at top-center, right on top of the scoreboard (hero portraits
+  + clock), and on desktop overlapped `.camera-hint`. It now sits at top-left below `.camera-hint`
+  (`top: 82px`) on desktop and below the measured top-bar height on mobile.
+- `hud-fix.css`: widened desktop compact tiers (`<=1380 / <=1240 / <=1040`) to eliminate
+  narrow-band clipping gaps (1281–1380px, 1153–1240px, 961–1040px), anchored `.top-right-tools`
+  to column 3 before a replay loads, and kept rules scoped to `html:not(.m-ui)`.
+
 ## 1.1.0
 
 Replay parsing can now run entirely in the browser, and two long-standing extraction bugs

@@ -1,0 +1,96 @@
+/*!
+ * hud-fix.css — Dota 2 3D Replay 桌面端顶栏防重叠 / 防裁切补丁
+ *
+ * 背景：顶栏是 1fr|auto|1fr 三列网格，居中计分板（10 个英雄头像 + 比分时钟）固定宽约
+ * 752px。视口 < ~1250px 时中间 auto 列放不下，头像条会被 overflow:hidden 裁切，看起来
+ * 像和两侧按钮挤在一起。应用自身的媒体查询只处理了底部 HUD / 事件抽屉，没有处理顶栏。
+ *
+ * 这里按视口分三档压缩计分板与工具行，保证 900px 以上（m-ui 接管以下）任意宽度都不裁切。
+ * 所有规则限定 html:not(.m-ui)，避免与 mobile-ui.css 的移动端适配相互干扰。
+ */
+
+/* 未加载回放时（仅左右两列）仍固定右工具组在最右列，计分板居中 */
+html:not(.m-ui) .top-right-tools {
+  grid-column: 3;
+}
+html:not(.m-ui) .broadcast-strip {
+  justify-self: center;
+}
+
+/* 第一档（<=1380px）：头像与比分时钟整体收紧一档，避免 1280~1380px 带宽屏挤出 */
+@media (max-width: 1380px) {
+  html:not(.m-ui) .top-bar {
+    gap: 10px;
+  }
+  html:not(.m-ui) .hero-slot-btn {
+    width: 46px;
+  }
+  html:not(.m-ui) .hero-slot-img-wrap {
+    height: 22px;
+  }
+  html:not(.m-ui) .hero-slot-name {
+    font-size: 9px;
+  }
+  html:not(.m-ui) .score-num {
+    font-size: 15px;
+    min-width: 20px;
+  }
+  html:not(.m-ui) .clock-time {
+    font-size: 13px;
+  }
+  html:not(.m-ui) .clock-center {
+    min-width: 56px;
+  }
+  html:not(.m-ui) .clock-meta {
+    font-size: 9px;
+    gap: 4px;
+  }
+  html:not(.m-ui) .clock-box {
+    padding: 4px 9px;
+    gap: 8px;
+  }
+}
+
+/* 第二档（<=1240px）：隐藏品牌标识（保留录像库按钮），头像更紧凑并隐藏名字 */
+@media (max-width: 1240px) {
+  html:not(.m-ui) .brand-mark {
+    display: none;
+  }
+  html:not(.m-ui) .hero-slot-btn {
+    width: 42px;
+  }
+  html:not(.m-ui) .hero-slot-name {
+    display: none;
+  }
+  html:not(.m-ui) .team-strip {
+    gap: 2px;
+    padding: 4px;
+  }
+}
+
+/* 第三档（<=1040px，901-1040 属桌面窄窗带，<=900 交给 m-ui）：按钮只留图标，
+   头像进一步压缩，隐藏经济领先胶囊与过窄的操作提示条，保证不裁切 */
+@media (max-width: 1040px) {
+  html:not(.m-ui) #btn-open-assets span:last-child,
+  html:not(.m-ui) #btn-open-library span:last-child {
+    display: none;
+  }
+  html:not(.m-ui) .camera-hint {
+    display: none;
+  }
+  html:not(.m-ui) .hero-slot-btn {
+    width: 36px;
+  }
+  html:not(.m-ui) .hero-slot-lv {
+    font-size: 8px;
+  }
+  html:not(.m-ui) .clock-meta {
+    display: none;
+  }
+  html:not(.m-ui) .clock-center {
+    min-width: 48px;
+  }
+  html:not(.m-ui) .hud-btn {
+    padding: 0 8px;
+  }
+}
