@@ -4,6 +4,25 @@ Notable changes, newest first. Versions refer to the release tarballs in `dist-p
 
 ## Unreleased
 
+**Replay audio (new)**
+
+- A replay carries no audio track, so sounds are re-created instead of decoded: `scripts/extract_vpk_audio.py`
+  pulls the game's own `soundevents` scripts and `.vsnd` clips out of the VPK (4,935 clips, 54 MB of Opus
+  after an ~18x PCM reduction) and the client plays them for replay events via WebAudio.
+- `web/src/engine/ReplayAudio.ts` maps `SpatialEvent` rows (ability/item casts, deaths, buildings, Roshan,
+  Tormentor, runes, teleports, smoke), ranged attack `ProjectileEvent`s, and melee hero swings to per-shard
+  sound events (`lina_dragon_slave` -> `Hero_Lina.DragonSlave`), plays them positionally around the ground
+  camera focus (`equalpower` panner, RTS view-scaled cut-off, 24-voice cap, 45 ms duplicate gate) and skips
+  scrubbing bursts. Loads only the shards a match needs: the 10 heroes plus `gameplay` / `items` / `creeps`,
+  ~14 MB on a first visit.
+- New `音效 / Sound` toggle in the transport bar (`SceneLayers.audio`, enabled by default); volume defaults to 0.8.
+- Voice-over, announcers, music packs and footsteps are deliberately not extracted. See `deploy/AUDIO.md`.
+
+**Nameplates & illusions**
+
+- Floating 3D health bars / nameplates are hidden for hero illusions (`e.k === 'I'`) to reduce visual clutter
+  and keep real heroes easy to read; clicking an illusion still opens its unit inspector.
+
 **3D asset loading UI**
 
 - Once a replay is open, the loading overlay no longer blocks the battlefield view: it is

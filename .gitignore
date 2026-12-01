@@ -22,6 +22,8 @@ assets/**/*.webp
 assets/map/trees.json
 assets/particles/
 assets/ui/
+# Extracted sound library (scripts/extract_vpk_audio.py); published with the other assets
+assets/audio/
 
 # Release tarballs produced by the packaging step
 dist-package/

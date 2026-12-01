@@ -73,6 +73,7 @@ export const TransportBar: React.FC<Props> = ({
     { key: 'nameplates', zh: '血条', en: 'Bars' },
     { key: 'trees', zh: '树木', en: 'Trees' },
     { key: 'grid', zh: '网格', en: 'Grid' },
+    { key: 'audio', zh: '音效', en: 'Sound' },
   ];
 
   return (

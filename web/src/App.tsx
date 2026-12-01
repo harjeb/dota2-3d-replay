@@ -65,6 +65,7 @@ export function App() {
     nameplates: true,
     grid: false,
     trees: true,
+    audio: true,
   });
 
   const [entities, setEntities] = useState<EntityFrame[]>([]);
@@ -379,7 +380,7 @@ export function App() {
           const hpPct = Math.max(0, Math.min(100, (p.hp / p.mhp) * 100));
           const mpPct = p.mmp > 0 ? Math.max(0, Math.min(100, (p.mp / p.mmp) * 100)) : 0;
           const side = p.team === 2 ? 'radiant' : p.team === 3 ? 'dire' : 'neutral';
-          const isSmall = p.k !== 'H' && p.k !== 'I';
+          const isSmall = p.k !== 'H';
           return (
             <div
               key={p.id}

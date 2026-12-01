@@ -226,6 +226,33 @@ export class CameraController {
   }
 
   /**
+   * Ground-anchored audio listener pose for RTS 3D sound.
+   * Keeps the listener slightly above the viewport focus point rather than high in the sky at
+   * `camera.position`, and aligns horizontal forward with camera yaw for accurate stereo panning.
+   */
+  getAudioListenerPose(): {
+    x: number;
+    y: number;
+    z: number;
+    fx: number;
+    fy: number;
+    fz: number;
+    cameraDistance: number;
+  } {
+    const yawRad = (this.yawDeg * Math.PI) / 180;
+    const height = Math.min(18, Math.max(4, this.distance * 0.14));
+    return {
+      x: this.target.x,
+      y: this.target.y + height,
+      z: this.target.z,
+      fx: -Math.sin(yawRad),
+      fy: 0,
+      fz: -Math.cos(yawRad),
+      cameraDistance: this.distance,
+    };
+  }
+
+  /**
    * Computes the 4 ground-plane corner intersections of the current 3D camera frustum
    * in Dota 2 `(x, y)` coordinates, used to draw the live viewport trapezoid on the minimap.
    */

@@ -406,3 +406,17 @@ Nginx 需放开 `client_max_body_size`；直连 Node 则无此限制。
 npm run build:wasm   # 需要 Go 1.25+，会一并复制匹配版本的工具链 wasm_exec.js
 npm run build:web
 ```
+
+## 12. 回放音效
+
+`.dem` 里没有音轨：客户端听的声音是本地游戏自己按事件播放的，所以音效也走「抽 VPK 声音库 + 回放事件映射」这条路，不占录像分片。完整说明见 `deploy/AUDIO.md`。
+
+```bash
+python scripts/extract_vpk_audio.py          # 约 100 s，产出 assets/audio/（54 MB Opus + 930 KB shard 索引）
+node scripts/upload-assets.mjs --root assets --bucket dota2-assets
+```
+
+- 产物在 `assets/audio/`（`audio_manifest.json` + `sfx/<shard>.json` + `clips/**/*.ogg`），和其它资产一起走 `ASSET_CDN_BASE`，不需要改服务端。
+- 客户端只拉本场 10 个英雄 shard 加 `gameplay`/`items`/`creeps`，首访约 14 MB；控制条上的 `音效` 开关负责开关，`ReplayAudio.setVolume()` 可接音量滑杆。
+- 语音、播报、音乐、脚步声默认不抽（`--with-vo` / `--with-music` 可选，体积很大）。
+- Safari 16 及更早不支持 Opus，需要兼容时用 `--codec m4a` 重新抽一份。

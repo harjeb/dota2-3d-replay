@@ -6,6 +6,7 @@ import { DEFAULT_TRANSFORM, dotaToScene, dotaYawToSceneRotY } from './Coordinate
 import { FogOfWarSystem } from './FogOfWar';
 import { createProceduralEntity, type ProceduralEntityRig } from './ProceduralModels';
 import { ProceduralTerrain } from './ProceduralTerrain';
+import { ReplayAudioSystem } from './ReplayAudio';
 import { SpellEffectsSystem } from './SpellEffects';
 import type {
   AssetManifest,
@@ -63,6 +64,7 @@ export class ReplayScene {
   private entitiesGroup = new THREE.Group();
   private trailsGroup = new THREE.Group();
   private spellFx = new SpellEffectsSystem();
+  private audio = new ReplayAudioSystem();
   private heroKeyById = new Map<number, string>();
 
   private sunLight: THREE.DirectionalLight;
@@ -83,6 +85,7 @@ export class ReplayScene {
     nameplates: true,
     grid: false,
     trees: true,
+    audio: true,
   };
   private selectedEntityId: number | null = null;
   private followEntityId: number | null = null;
@@ -162,6 +165,7 @@ export class ReplayScene {
 
     this.cameraCtrl = new CameraController(this.camera, this.renderer.domElement, this.transform);
     this.assets = new AssetManager(() => this.onAssetsReloaded());
+    this.audio.setEnabled(this.layers.audio);
 
     this.renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
     this.renderer.domElement.addEventListener('pointerup', this.onPointerUp);
@@ -173,6 +177,7 @@ export class ReplayScene {
   setReplayManifest(manifest: ReplayManifest | null) {
     this.manifest = manifest;
     this.heroKeyById = new Map((manifest?.heroes ?? []).map((h) => [h.entityId, h.key]));
+    this.audio.loadForHeroes((manifest?.heroes ?? []).map((h) => h.key));
     this.clearEntities();
     this.selectedEntityId = null;
     this.followEntityId = null;
@@ -308,6 +313,7 @@ export class ReplayScene {
     this.trailsGroup.visible = layers.trails;
     this.spellFx.group.visible = layers.spells || layers.projectiles;
     if (!layers.spells && !layers.projectiles) this.spellFx.clear();
+    this.audio.setEnabled(layers.audio);
     if (this.lastState) {
       this.syncState(this.lastState, 0);
     }
@@ -507,6 +513,18 @@ export class ReplayScene {
     this.spellFx.updateProjectiles(this.layers.projectiles ? state.projectiles : [], fxCtx);
     this.spellFx.updateStatus(this.layers.spells ? state.entities : [], fxCtx);
     this.spellFx.updatePings(this.layers.spells ? state.activePings : [], fxCtx);
+
+    // 5. Replay audio: same events, played from the extracted Source 2 sound library.
+    if (this.layers.audio) {
+      // `dotaToScene` allocates one Vector3 per event; events are few per frame and the
+      // audio system keeps the position until the clip is decoded, so no shared scratch.
+      this.audio.update(state, animDt, {
+        toScene: (x, y, z) => dotaToScene(x, y, z, this.transform),
+        heroKeyOf: (id) => this.heroKeyById.get(id),
+        stringOf: (idx) => strings[idx] ?? '',
+        listener: this.cameraCtrl.getAudioListenerPose(),
+      });
+    }
   }
 
   private createEntityRecord(e: EntityFrame, name: string): SceneEntityRecord {
@@ -636,11 +654,10 @@ export class ReplayScene {
     const v = new THREE.Vector3();
 
     for (const e of this.lastState.entities) {
-      if (e.al === 0) continue;
-      // Show floating 3D bars for heroes, illusions, buildings with damage, Roshan/Tormentor
+      if (e.al === 0 || e.k === 'I') continue;
+      // Show floating 3D bars for heroes, buildings with damage, Roshan/Tormentor (illusions stay clean)
       const show =
         e.k === 'H' ||
-        e.k === 'I' ||
         (e.k === 'B' && e.hp < e.mhp) ||
         (e.k === 'N' && e.mhp > 2000) ||
         e.id === this.selectedEntityId;
@@ -742,6 +759,7 @@ export class ReplayScene {
     this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('resize', this.onResize);
     this.spellFx.dispose();
+    this.audio.dispose();
     this.envRT?.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

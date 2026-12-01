@@ -290,6 +290,8 @@ export interface SceneLayers {
   nameplates: boolean;
   grid: boolean;
   trees: boolean;
+  /** Plays the game's Source 2 sounds for replay events (see `ReplayAudio.ts`). */
+  audio: boolean;
 }
 
 export interface InterpolatedProjectile {
