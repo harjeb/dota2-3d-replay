@@ -11,7 +11,16 @@ cd "$HERE"
 
 export PORT="${PORT:-3456}"
 export REPLAY_DATA_DIR="${REPLAY_DATA_DIR:-$HERE/data}"
-export ASSETS_DIR="${ASSETS_DIR:-$HERE/assets}"
+if [[ ! -v ASSET_CDN_BASE && ! -v ASSETS_DIR ]]; then
+  export ASSET_CDN_BASE=https://dota2.fzhj.pro
+fi
+
+if [[ -n "${ASSET_CDN_BASE:-}" ]]; then
+  default_assets="$HERE/assets-stubs"
+else
+  default_assets="$HERE/assets"
+fi
+export ASSETS_DIR="${ASSETS_DIR:-$default_assets}"
 export DOTA3D_EXTRACT_BIN="${DOTA3D_EXTRACT_BIN:-$HERE/bin/dota3d-extract}"
 
 if [ ! -x "$DOTA3D_EXTRACT_BIN" ]; then

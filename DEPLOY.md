@@ -58,6 +58,8 @@ curl -s http://127.0.0.1:3456/api/health
 # {"ok":true,"extractorReady":true,...}
 ```
 
+网页产物 `web/dist/` 除 Vite 构建物外还带了几个直接由 `index.html` 注入的补丁文件：`assets-loader.js`（CDN 模型用 Cache API 持久缓存 + 地图/英雄加载进度 + 播放门控）、`hud-fix.css`（桌面顶栏防重叠）、`mobile-ui.css` / `mobile-ui.js`（移动端 HUD、多指触控）。它们不改动压缩后的应用代码，细节见 `deploy/ASSETS-LOADER.md`。
+
 打开 `http://<机器IP>:3456` 即为 3D 回放界面。**首次启动录像库是空的** —— 用比赛 ID 下载，或把本地 `.dem` 拖进「录像库」。需要一份离线演示数据时执行 `npm run demo:generate`（服务器不会在启动时自动生成）。
 
 ## 4. 环境变量
@@ -66,7 +68,7 @@ curl -s http://127.0.0.1:3456/api/health
 |---|---|---|
 | `PORT` | `3456` | 服务端口 |
 | `REPLAY_DATA_DIR` | `<项目>/data` | 录像与 3D 分片存储目录，建议指向大容量数据盘 |
-| `ASSETS_DIR` | `<项目>/assets` | 3D 模型/地图/粒子资产目录 |
+| `ASSETS_DIR` | 设了 `ASSET_CDN_BASE` 时 `<项目>/assets-stubs`，否则 `<项目>/assets` | 3D 模型/地图/粒子资产目录 |
 | `DOTA3D_EXTRACT_BIN` | `<项目>/bin/dota3d-extract` | 提取器可执行文件路径 |
 | `OPENDOTA_API_KEY` | 空 | 提高 OpenDota 查址速率限制 |
 | `STEAM_RETRIEVER_URL` / `STEAM_RETRIEVER_SECRET` | 空 | 自托管 Steam GC 服务，用于获取刚打完对局的 `cluster + replay_salt` |
@@ -74,7 +76,8 @@ curl -s http://127.0.0.1:3456/api/health
 | `REPLAY_CACHE_MAX_BYTES` | `2147483648`（2 GiB）| 缓存总容量上限，超出后按最近最少使用淘汰；设为 `0` 关闭缓存 |
 | `MAX_CONCURRENT_REPLAYS` | `20` | 同时进行的回放下载数，超出的请求进入队列 |
 | `REPLAY_QUEUE_LIMIT` | `40` | 等待队列长度；队满时返回 `503` + `Retry-After: 30` |
-| `ASSET_CDN_BASE` | 空 | 设置后 `/assets/*` 会 **301 重定向**到该地址（如 `https://dota2.fzhj.pro`）。配合 `assets-stubs` 使用：本地只需占位文件，真实字节全部来自 CDN |
+| `ASSET_CDN_BASE` | `deploy/start.sh` 里默认 `https://dota2.fzhj.pro`（直接用 `node server/index.js` 启动时为空） | 设置后 `/assets/*` 与 `/wasm/*` 会 **301 重定向**到该地址。配合 `assets-stubs` 使用：本地只需占位文件，真实字节全部来自 CDN |
+| `ENABLE_ONLINE_REPLAY_DOWNLOADS` | 空（关闭） | 设为 `1` 才允许源站代下回放；关闭时 `/api/replay/proxy`、`/api/replays/download` 返回 `403 online_replay_download_disabled` |
 
 ### 缓存与并发
 
@@ -103,6 +106,16 @@ curl -s localhost:3456/api/replay/cache
 
 提取任务另外是**串行排队**的（`server/pipeline.js` 里的 FIFO 槽位），同一时刻只跑一个 Go 提取器进程，因此内存占用可预测。
 
+### 在线回放下载开关
+
+`deploy/start.sh` 未显式设置变量时会默认 `ASSET_CDN_BASE=https://dota2.fzhj.pro`，并把 `ASSETS_DIR` 指向 `assets-stubs`（只有清单、没有真实字节）。这是公网包的工作方式。此时 `/wasm/*` 也会 301 到 `${ASSET_CDN_BASE}/wasm/*`，需要把 `web/dist/wasm/` 的两个文件上传到 CDN 同名路径，并让 CDN 允许跨域、开启 gzip/brotli。想回到「本地资产 + 源站代下」的老行为，启动时显式清空：
+
+```bash
+ASSET_CDN_BASE= ASSETS_DIR=/path/to/assets ENABLE_ONLINE_REPLAY_DOWNLOADS=1 ./deploy/start.sh
+```
+
+`ENABLE_ONLINE_REPLAY_DOWNLOADS` 关闭时，访客只能「取官方直链 → 下载到本机 → 导入文件」，回放字节不经过源站（见第 8 节）；打开后才恢复 `/api/replay/proxy` 流式转发与 `/api/replays/download`。
+
 ## 5. systemd 托管（推荐）
 
 ```bash
@@ -128,6 +141,8 @@ sudo journalctl -u dota2-3d-replay -f
 sudo cp deploy/nginx-dota2-3d-replay.conf /etc/nginx/conf.d/
 sudo nginx -t && sudo systemctl reload nginx
 ```
+
+不想用 Nginx 时，`deploy/Caddyfile` 是一份最小反代模板（把 `replay.example.com` 换成自己的域名即可，Caddy 会自动签发证书）。挂上反代后建议把应用的 `HOST` 设为 `127.0.0.1`，让 3456 端口不直接暴露。
 
 ## 7. 把 assets 放到 Cloudflare R2（推荐）
 

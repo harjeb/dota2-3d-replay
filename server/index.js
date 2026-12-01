@@ -28,6 +28,7 @@ const HOST = process.env.HOST || '0.0.0.0';
 // bytes come from a CDN. A redirect, not a proxy: proxying would pull every download back
 // through this process and defeat the point.
 const ASSET_CDN_BASE = String(process.env.ASSET_CDN_BASE || '').replace(/\/+$/, '');
+const ONLINE_REPLAY_DOWNLOADS = process.env.ENABLE_ONLINE_REPLAY_DOWNLOADS === '1';
 
 // Repeat viewers of the same match should not make the server pull it from Valve again.
 const REPLAY_CACHE_DIR = resolve(process.env.REPLAY_CACHE_DIR || join(DATA_DIR, 'cache', 'replay'));
@@ -83,38 +84,25 @@ export function createServerApp() {
     return express.json({ limit: '2mb' })(req, res, next);
   });
 
-  // 3D assets. With ASSET_CDN_BASE set, these subtrees are redirected to the CDN so the browser
-  // fetches the real bytes directly; the local tree is then only needed for the manifest scan.
-  //
-  // Only the known asset subtrees are redirected. Vite emits the frontend bundle to
-  // `dist/assets/` as well, so redirecting everything under /assets would send the page's own
-  // JS to the CDN, where it does not exist — a 404 and a blank page.
-  const CDN_ASSET_SUBTREES = ['/heroes/', '/units/', '/buildings/', '/wards/', '/map/', '/ui/', '/particles/'];
-  if (ASSET_CDN_BASE) {
-    app.get('/assets/*', (req, res, next) => {
-      const rest = req.path.slice('/assets'.length); // "/heroes/lina.glb"
-      if (!CDN_ASSET_SUBTREES.some((prefix) => rest.startsWith(prefix))) return next();
-      res.redirect(301, `${ASSET_CDN_BASE}${rest}`);
-    });
+  // Serve local 3D assets when a CDN is not configured.
+  if (!ASSET_CDN_BASE) {
+    // Models, textures and particle shards are large and effectively immutable, so let clients
+    // keep them for a week instead of revalidating on every visit. `assets/manifest.json` is the
+    // calibration file users edit, so that one always revalidates.
+    app.use(
+      '/assets',
+      express.static(ASSETS_DIR, {
+        etag: true,
+        lastModified: true,
+        maxAge: '7d',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith(`${sep}manifest.json`)) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      }),
+    );
   }
-
-  // Models, textures and particle shards are large and effectively immutable, so let clients
-  // keep them for a week instead of revalidating on every visit. `assets/manifest.json` is the
-  // calibration file users edit, so that one always revalidates. This also serves whatever the
-  // CDN redirect above declined to forward.
-  app.use(
-    '/assets',
-    express.static(ASSETS_DIR, {
-      etag: true,
-      lastModified: true,
-      maxAge: '7d',
-      setHeaders: (res, filePath) => {
-        if (filePath.endsWith(`${sep}manifest.json`)) {
-          res.setHeader('Cache-Control', 'no-cache');
-        }
-      },
-    }),
-  );
 
   app.get('/api/health', async (_req, res) => {
     res.json({
@@ -123,19 +111,26 @@ export function createServerApp() {
       dataDir: DATA_DIR,
       assetsDir: ASSETS_DIR,
       steamGcConfigured: Boolean(process.env.STEAM_RETRIEVER_URL && process.env.STEAM_RETRIEVER_SECRET),
-      // The browser can run the extractor itself via WebAssembly; these endpoints only
-      // resolve and stream official replays that the browser is not allowed to fetch.
       clientExtraction: {
         wasm: existsSync(join(WEB_DIST, 'wasm', 'dota3d-extract.wasm')),
         resolve: '/api/replay/resolve',
-        proxy: '/api/replay/proxy',
+        ...(ONLINE_REPLAY_DOWNLOADS ? { proxy: '/api/replay/proxy' } : {}),
       },
       replayCache: replayCache ? await replayCache.stats() : { disabled: true },
       replayConcurrency: replayGate.snapshot(),
     });
   });
 
-  // Resolve + stream official replays so the client-side extractor has bytes to parse.
+  // The public workflow resolves official links and imports files selected by the user.
+  if (!ONLINE_REPLAY_DOWNLOADS) {
+    app.all(['/api/replay/proxy', '/api/replays/download'], (_req, res) => {
+      res.status(403).json({
+        error: 'online_replay_download_disabled',
+        message: 'Download the replay to your computer, then import the local file.',
+      });
+    });
+  }
+
   app.get('/api/replay/cache', async (_req, res) => {
     res.json(replayCache ? await replayCache.stats() : { disabled: true });
   });
@@ -285,9 +280,35 @@ export function createServerApp() {
     }
   });
 
-  // Serve built frontend in production mode
-  if (existsSync(WEB_DIST)) {
-    app.use(express.static(WEB_DIST));
+  // Vite's frontend bundles share the /assets/ prefix with the 3D assets.
+  const hasWebDist = existsSync(WEB_DIST);
+
+  // The 34 MB Go WASM extractor is by far the largest payload this process could ever serve, and
+  // the only large one the compression middleware would have to gzip on the fly on every first
+  // visit. With a CDN configured, hand it over exactly like the 3D assets: a 301 keeps the fetch
+  // URL same-origin for the browser (the CDN target answers CORS like every other asset), and
+  // `web/dist/wasm/` is copied to the CDN under the same /wasm/ path. Registered BEFORE the
+  // static mount, because the local copy in web/dist would otherwise be served and the redirect
+  // would never fire (the /assets/* redirect below has the opposite order, on purpose).
+  if (ASSET_CDN_BASE) {
+    app.get('/wasm/*', (req, res) => {
+      const rest = req.path.slice('/wasm'.length);
+      res.redirect(301, `${ASSET_CDN_BASE}/wasm${rest}`);
+    });
+  }
+
+  if (hasWebDist) app.use(express.static(WEB_DIST));
+
+  // Hashed Vite bundles live in web/dist/assets and keep being served from here; only the 3D
+  // asset files that are absent from web/dist fall through to this redirect.
+  if (ASSET_CDN_BASE) {
+    app.get('/assets/*', (req, res) => {
+      const rest = req.path.slice('/assets'.length);
+      res.redirect(301, `${ASSET_CDN_BASE}${rest}`);
+    });
+  }
+
+  if (hasWebDist) {
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api/') || req.path.startsWith('/assets/')) return next();
       return res.sendFile(join(WEB_DIST, 'index.html'));
@@ -314,12 +335,9 @@ async function boot() {
     console.log(`[dota2-3d-replay] replays dir: ${pipeline.replaysDir}`);
     console.log(`[dota2-3d-replay] 3D assets dir: ${ASSETS_DIR}`);
     console.log(`[dota2-3d-replay] asset CDN base: ${ASSET_CDN_BASE || '(served from disk)'}`);
-    // This bounds proxied replay fetches only: CDN-served assets never take a slot, and a
-    // cache hit is served from disk without one either.
-    console.log(
-      `[dota2-3d-replay] max concurrent replay downloads: ${replayGate.snapshot().max} ` +
-        `(proxied replays only; CDN assets and cache hits are unaffected)`,
-    );
+    if (ONLINE_REPLAY_DOWNLOADS) {
+      console.log(`[dota2-3d-replay] max concurrent replay downloads: ${replayGate.snapshot().max}`);
+    }
     console.log(`[dota2-3d-replay] Go extractor: ${existsSync(EXTRACTOR_BIN) ? EXTRACTOR_BIN : 'NOT BUILT (run npm run build:extractor)'}`);
   });
 }
